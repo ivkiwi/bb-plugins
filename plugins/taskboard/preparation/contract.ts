@@ -1,6 +1,7 @@
 import { defineRpcContract } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { workSourceSchema } from '../contract.js';
+import { empiricalStatusSchema } from '../empirical/contract.js';
 
 export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const text = z.string().max(24_000);
@@ -198,6 +199,10 @@ export const preparationRpc = defineRpcContract({
   }
 });
 export const hostContract = defineRpcContract({
+  observeEmpirical: {
+    input: z.object({ root: z.string().min(1).max(4096) }).strict(),
+    output: empiricalStatusSchema
+  },
   collect: {
     input: z.object({ root: z.string().min(1), request: text }),
     output: contextSchema
