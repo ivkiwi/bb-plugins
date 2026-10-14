@@ -12,20 +12,16 @@
       "source": "./plugins/action-topbar"
     },
     {
-      "name": "clean-my-context",
-      "source": "./plugins/clean-my-context"
-    },
-    {
       "name": "dockside",
       "source": "./plugins/dockside"
     },
     {
-      "name": "save-my-model",
-      "source": "./plugins/save-my-model"
-    },
-    {
       "name": "host-monitor",
       "source": "./plugins/host-monitor"
+    },
+    {
+      "name": "steel-browser",
+      "source": "./plugins/steel-browser"
     },
     {
       "name": "taskboard",
@@ -50,6 +46,14 @@
     {
       "name": "conversation-space",
       "source": "./plugins/conversation-space"
+    },
+    {
+      "name": "activity-overview",
+      "source": "./plugins/activity-overview"
+    },
+    {
+      "name": "agent-canvas",
+      "source": "./plugins/agent-canvas"
     }
   ]
 }

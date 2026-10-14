@@ -1,5 +1,8 @@
 import { defineRpcContract } from '@get-bb/plugin-sdk';
+import { factoryRpcMethods } from './factory/contract.js';
+import { improvementRpcMethods } from './ticket-improvement.js';
 import { z } from 'zod';
+import { ticketImageSchema } from './ticket-images.js';
 import {
   bbProjectIdSchema,
   jiraBaseUrlSchema,
@@ -68,7 +71,7 @@ export type {
   SecretMutation
 } from './credential-contract.js';
 
-export const workSourceSchema = z.enum(['linear', 'github', 'jira']);
+export const workSourceSchema = z.enum(['linear', 'github', 'jira', 'gitlab']);
 export type WorkSource = z.infer<typeof workSourceSchema>;
 
 export const trackerProjectSchema = z
@@ -79,14 +82,46 @@ export const trackerProjectSchema = z
   .strict();
 export type TrackerProject = z.infer<typeof trackerProjectSchema>;
 
+export const gitlabProjectRefSchema = z
+  .string()
+  .trim()
+  .superRefine((value, context) => {
+    if (value === '') return; // empty = not configured yet
+    if (/\s/u.test(value) || value.includes('#')) {
+      context.addIssue({
+        code: 'custom',
+        path: ['gitlabProjectRef'],
+        message: 'GitLab project ref must not contain whitespace or #'
+      });
+      return;
+    }
+    const firstSlash = value.indexOf('/');
+    if (
+      firstSlash <= 0 ||
+      value.indexOf('/', firstSlash + 1) === -1 ||
+      value.includes('://')
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['gitlabProjectRef'],
+        message: 'GitLab project must be host/path/namespace format, e.g. gitlab.com/group/app'
+      });
+    }
+  });
+export type GitLabProjectRef = z.infer<typeof gitlabProjectRefSchema>;
+
+export const LINEAR_FINISHED_DAYS_MAX = 365;
+
 export const projectSourceConfigSchema = z
   .object({
     projectId: bbProjectIdSchema,
     source: workSourceSchema,
     linearTeamKey: z.string().trim(),
+    linearFinishedDays: z.number().int().min(0).max(LINEAR_FINISHED_DAYS_MAX),
     jiraBaseUrl: jiraBaseUrlSchema,
     jiraEmail: z.string().trim(),
-    jiraJql: z.string().trim().min(1)
+    jiraJql: z.string().trim().min(1),
+    gitlabProjectRef: gitlabProjectRefSchema
   })
   .strict();
 export type ProjectSourceConfig = z.infer<typeof projectSourceConfigSchema>;
@@ -95,7 +130,8 @@ export const projectConfigViewSchema = projectSourceConfigSchema
   .extend({
     githubRepos: z.array(z.string()),
     linearCredentialConfigured: z.boolean(),
-    jiraCredentialConfigured: z.boolean()
+    jiraCredentialConfigured: z.boolean(),
+    gitlabConfigured: z.boolean()
   })
   .strict();
 export type ProjectConfigView = z.infer<typeof projectConfigViewSchema>;
@@ -112,6 +148,13 @@ export const projectConfigMutationSchema = projectSourceConfigSchema
         code: 'custom',
         path: ['linearTeamKey'],
         message: 'Linear team key is required when Linear is selected'
+      });
+    }
+    if (config.source === 'gitlab' && !config.gitlabProjectRef) {
+      context.addIssue({
+        code: 'custom',
+        path: ['gitlabProjectRef'],
+        message: 'GitLab project ref is required when GitLab is selected'
       });
     }
   });
@@ -253,7 +296,7 @@ export const createIssueContextSchema = z
     source: workSourceSchema,
     available: z.boolean(),
     message: z.string().nullable(),
-    destinationLabel: z.enum(['Repository', 'Team', 'Project key']),
+    destinationLabel: z.enum(['Repository', 'Team', 'Project key', 'GitLab project']),
     destinations: z.array(createIssueDestinationSchema),
     defaultDestinationId: z.string().nullable(),
     allowsCustomDestination: z.boolean(),
@@ -269,6 +312,7 @@ export const createIssueInputSchema = z
     connectorRevision: connectorRevisionSchema,
     title: z.string().trim().min(1).max(500),
     description: z.string().max(100_000).default(''),
+    images: z.array(ticketImageSchema).max(5).default([]),
     destinationId: z.string().trim().min(1).max(500),
     issueType: z.string().trim().min(1).max(100).nullable().default(null),
     statusId: z.string().trim().min(1).max(500).nullable().default(null),
@@ -296,6 +340,8 @@ const listInputSchema = z
   .strict();
 
 export const taskboardRpcContract = defineRpcContract({
+  ...factoryRpcMethods,
+  ...improvementRpcMethods,
   listProjects: {
     input: z.null(),
     output: z.object({ projects: z.array(trackerProjectSchema) }).strict()

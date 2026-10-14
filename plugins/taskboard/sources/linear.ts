@@ -45,6 +45,31 @@ const teamIssuesQuery = `
   }
 `;
 
+const teamIssuesWithRecentlyFinishedQuery = `
+  query TeamIssuesWithRecentlyFinished(
+    $teamKey: String!
+    $after: String
+    $finishedSince: DateTimeOrDuration!
+  ) {
+    issues(
+      first: 100
+      after: $after
+      orderBy: updatedAt
+      filter: {
+        team: { key: { eqIgnoreCase: $teamKey } }
+        or: [
+          { state: { type: { nin: ["completed", "canceled"] } } }
+          { completedAt: { gte: $finishedSince } }
+          { canceledAt: { gte: $finishedSince } }
+        ]
+      }
+    ) {
+      nodes { ${issueFields} }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+`;
+
 const issueQuery = `
   query TaskboardLinearIssue($id: String!) {
     issue(id: $id) {
@@ -270,8 +295,17 @@ export function createLinearAdapter(options: {
   enabled: boolean;
   apiKey: string | undefined;
   teamKey: string;
+  finishedDays: number;
 }): WorkSourceAdapter {
   const teamKey = options.teamKey.trim();
+  const listQuery =
+    options.finishedDays > 0
+      ? teamIssuesWithRecentlyFinishedQuery
+      : teamIssuesQuery;
+  const listVariables =
+    options.finishedDays > 0
+      ? { teamKey, finishedSince: `-P${options.finishedDays}D` }
+      : { teamKey };
   const apiKey = options.apiKey?.trim() ?? '';
   const hasApiKey = Boolean(apiKey);
   const configured = options.enabled && hasApiKey && Boolean(teamKey);
@@ -446,6 +480,34 @@ export function createLinearAdapter(options: {
   return {
     source: 'linear',
     configured: () => configured,
+    async uploadImage(image) {
+      if (!configured) throw new Error('Linear is not configured');
+      const data = await requestLinear(apiKey, `
+        mutation TaskboardUploadImage($contentType: String!, $filename: String!, $size: Int!) {
+          fileUpload(contentType: $contentType, filename: $filename, size: $size) {
+            success uploadFile { uploadUrl assetUrl headers { key value } }
+          }
+        }`, { contentType: image.mimeType, filename: image.name, size: image.bytes.byteLength });
+      const result = z.object({ fileUpload: z.object({
+        success: z.boolean(),
+        uploadFile: z.object({
+          uploadUrl: z.string().url(), assetUrl: z.string().url(),
+          headers: z.array(z.object({ key: z.string(), value: z.string() }))
+        }).nullable()
+      }) }).parse(data).fileUpload;
+      if (!result.success || !result.uploadFile) throw new Error('Linear could not prepare the image upload.');
+      const { uploadUrl, assetUrl, headers } = result.uploadFile;
+      if (new URL(uploadUrl).protocol !== 'https:' || new URL(assetUrl).protocol !== 'https:') {
+        throw new Error('Linear returned an invalid upload destination.');
+      }
+      const response = await fetch(uploadUrl, {
+        method: 'PUT', redirect: 'error', signal: AbortSignal.timeout(60_000),
+        headers: { 'Content-Type': image.mimeType, ...Object.fromEntries(headers.map(header => [header.key, header.value])) },
+        body: new Blob([new Uint8Array(image.bytes)], { type: image.mimeType })
+      });
+      if (!response.ok) throw new Error('Linear image upload failed. Your issue has not been created.');
+      return assetUrl;
+    },
     configurationMessage: () =>
       !options.enabled
         ? 'Enable Linear for this BB project in Manage.'
@@ -460,8 +522,8 @@ export function createLinearAdapter(options: {
       const seenCursors = new Set<string>();
       let after: string | undefined;
       for (;;) {
-        const data = await requestLinear(apiKey, teamIssuesQuery, {
-          teamKey,
+        const data = await requestLinear(apiKey, listQuery, {
+          ...listVariables,
           ...(after ? { after } : {})
         });
         const connection = z

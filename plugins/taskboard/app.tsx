@@ -1,3 +1,6 @@
+import { registerPreparationApp } from './preparation/app.js';
+import { clipboardTicketImages, readTicketImages, type TicketImage } from './ticket-images.js';
+import { originalTicketPath, requestTaskboardOpen } from './factory/navigation.js';
 import {
   useCallback,
   useEffect,
@@ -86,7 +89,7 @@ import {
   CREATE_OUTCOME_UNCERTAIN_MARKER,
   FILTER_PRESET_NAME_MAX_LENGTH,
   type FilterPreset,
-  formatWorkItemHandoffPrompt
+  LINEAR_FINISHED_DAYS_MAX
 } from './contract.js';
 import {
   defaultProjectBoardSettings,
@@ -148,11 +151,20 @@ import {
   taskboardComposerMention,
   writeTaskboardComposerDrag
 } from './composer-handoff.js';
+import { FactoryProgress, FactoryThreadProgress, StartTaskButton } from './factory/app.js';
+import { consumeTaskboardOpen, TASKBOARD_OPEN_EVENT } from './factory/navigation.js';
 import './app.css';
 
 const PANEL_PATH = 'tasks';
 const THREAD_PANEL_ACTION_ID = 'taskboard-panel';
 const ALL_SOURCES = 'all';
+const SOURCE_FILTER_OPTIONS = [
+  ALL_SOURCES,
+  'linear',
+  'github',
+  'jira',
+  'gitlab'
+] as const;
 const RIGHT_PANEL_PINNED_STORAGE_KEY = 'bb-taskboard:right-panel-pinned';
 const RIGHT_PANEL_PIN_EVENT = 'bb-taskboard:right-panel-pin-changed';
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'bb-taskboard:sidebar-collapsed';
@@ -372,12 +384,18 @@ function decodeSegment(segment: string): string {
 }
 
 function isWorkSource(value: string): value is WorkSource {
-  return value === 'linear' || value === 'github' || value === 'jira';
+  return (
+    value === 'linear' ||
+    value === 'github' ||
+    value === 'jira' ||
+    value === 'gitlab'
+  );
 }
 
 function sourceName(source: WorkSource): string {
   if (source === 'github') return 'GitHub';
   if (source === 'jira') return 'Jira';
+  if (source === 'gitlab') return 'GitLab';
   return 'Linear';
 }
 
@@ -387,12 +405,24 @@ const TRACKER_OPTIONS: ReadonlyArray<{
 }> = [
   { source: 'github', description: 'Repository issues' },
   { source: 'linear', description: 'Team issues' },
-  { source: 'jira', description: 'JQL-filtered issues' }
+  { source: 'jira', description: 'JQL-filtered issues' },
+  { source: 'gitlab', description: 'GitLab project issues' }
 ];
 
 function SourceGlyph({ source }: { source: WorkSource }) {
   if (source === 'github') {
     return <Icon name="Github" className="size-3.5" aria-hidden="true" />;
+  }
+
+  if (source === 'gitlab') {
+    return (
+      <svg aria-hidden="true" className="size-3.5" viewBox="0 0 24 24">
+        <path
+          d="M22.65 14.39 12 22.13 1.35 14.39a.7.7 0 0 1-.25-.78l1.6-4.93L4.46 3.4a.35.35 0 0 1 .67 0l1.93 5.28h9.9l1.93-5.28a.35.35 0 0 1 .67 0l1.76 5.28 1.6 4.93a.7.7 0 0 1-.27.78Z"
+          fill="currentColor"
+        />
+      </svg>
+    );
   }
 
   if (source === 'linear') {
@@ -619,6 +649,8 @@ type CreateIssueDialogProps = {
   | {
       mode: 'composer-assisted';
       initialPrompt: string;
+      initialImages?: TicketImage[];
+      attachmentWarning?: string;
     }
 );
 
@@ -628,6 +660,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
   const initialPrompt = assisted ? props.initialPrompt : '';
   const rpc = useRpc<TaskboardRpcContract>();
   const navigate = useBbNavigate();
+  const bbContext = useBbContext();
   const formId = useId();
   const metadataErrorId = `${formId}-metadata-error`;
   const [context, setContext] = useState<CreateIssueContext>();
@@ -653,9 +686,130 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
   const [dueDate, setDueDate] = useState('');
   const [milestoneId, setMilestoneId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const [images, setImages] = useState<TicketImage[]>([]);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [readingImages, setReadingImages] = useState(false);
+  const readingImagesRef = useRef(false);
+  const imageEpoch = useRef(0);
+  const imageInput = useRef<HTMLInputElement>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [createOutcomeUncertain, setCreateOutcomeUncertain] = useState(false);
+  const [improving, setImproving] = useState(false);
+  const [improvementError, setImprovementError] = useState<string | null>(null);
+  const [improvementUncertain, setImprovementUncertain] = useState(false);
+  const [originalDraft, setOriginalDraft] = useState<{ title: string; description: string } | null>(null);
+  const improvementRef = useRef<{ projectId: string; requestId: string } | null>(null);
+  const improvementEpoch = useRef(0);
   const initializedForOpenRef = useRef(false);
+
+  useEffect(() => {
+    imageEpoch.current++;
+    setImages(assisted ? props.initialImages ?? [] : []);
+    setImageError(assisted ? props.attachmentWarning ?? null : null);
+    setReadingImages(false);
+    readingImagesRef.current = false;
+    return () => { imageEpoch.current++; };
+  }, [open, projectId]);
+
+  async function addImages(files: File[]) {
+    if (creatingRef.current || improving || readingImagesRef.current) return;
+    const epoch = imageEpoch.current;
+    readingImagesRef.current = true;
+    setReadingImages(true); setImageError(null);
+    try {
+      if (images.length + files.length > 5) throw new Error('Attach up to five images.');
+      const added = await readTicketImages(files);
+      if (epoch === imageEpoch.current) setImages(current => [...current, ...added].slice(0, 5));
+    } catch (error) {
+      if (epoch === imageEpoch.current) setImageError(describeError(error));
+    } finally {
+      if (epoch === imageEpoch.current) { readingImagesRef.current = false; setReadingImages(false); }
+    }
+  }
+
+  useEffect(() => {
+    setImproving(false);
+    setImprovementError(null);
+    setImprovementUncertain(false);
+    setOriginalDraft(null);
+    return () => {
+      improvementEpoch.current++;
+      const pending = improvementRef.current;
+      improvementRef.current = null;
+      if (pending) void rpc.call('cancelTicketImprovement', pending).catch(() => {
+        toast.error('Could not confirm ticket improvement cancellation.');
+      });
+    };
+  }, [open, projectId, destinationId, rpc]);
+
+  async function cancelImprovement() {
+    const pending = improvementRef.current;
+    if (!pending) return;
+    const epoch = improvementEpoch.current;
+    improvementRef.current = null;
+    try {
+      const result = await rpc.call('cancelTicketImprovement', pending);
+      if (result.status === 'uncertain') throw new Error(result.error ?? 'Cancellation unconfirmed.');
+    } catch {
+      if (epoch === improvementEpoch.current) {
+        setImprovementUncertain(true);
+        setImprovementError('Cancellation could not be confirmed. Your draft is unchanged.');
+      }
+    } finally {
+      if (epoch === improvementEpoch.current) setImproving(false);
+    }
+  }
+
+  async function improveDraft() {
+    if (!projectId || improvementRef.current || improving || creating ||
+      improvementUncertain || !(title.trim() || description.trim())) return;
+    const request = { projectId, requestId: crypto.randomUUID() };
+    const before = { title, description };
+    improvementRef.current = request;
+    setImproving(true);
+    setImprovementError(null);
+    setOriginalDraft(null);
+    try {
+      let result = await rpc.call('improveTicket', { ...request, ...before });
+      const deadline = Date.now() + 5 * 60_000;
+      while (result.status === 'running' && improvementRef.current === request) {
+        if (Date.now() >= deadline) {
+          await rpc.call('cancelTicketImprovement', request);
+          throw new Error('Ticket improvement timed out. Your draft is unchanged.');
+        }
+        await new Promise(resolve => window.setTimeout(resolve, 1000));
+        if (improvementRef.current !== request) return;
+        result = await rpc.call('ticketImprovement', request);
+      }
+      if (improvementRef.current !== request) return;
+      if (result.status === 'completed' && result.draft) {
+        setTitle(result.draft.title);
+        setDescription(result.draft.description);
+        setOriginalDraft(before);
+        window.requestAnimationFrame(() => document.getElementById(`${formId}-title`)?.focus());
+      } else if (result.status !== 'canceled') {
+        setImprovementUncertain(result.status === 'uncertain');
+        setImprovementError(result.error ?? 'Could not improve this ticket draft.');
+      }
+    } catch (error) {
+      if (improvementRef.current !== request) return;
+      setImprovementError(describeError(error));
+      // A lost start/status response may leave a helper running.
+      try {
+        const canceled = await rpc.call('cancelTicketImprovement', request);
+        if (improvementRef.current === request && canceled.status === 'uncertain') {
+          setImprovementUncertain(true);
+        }
+      }
+      catch { if (improvementRef.current === request) setImprovementUncertain(true); }
+    } finally {
+      if (improvementRef.current === request) {
+        improvementRef.current = null;
+        setImproving(false);
+      }
+    }
+  }
 
   useEffect(() => {
     if (!open) {
@@ -813,12 +967,16 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
         )
       : null;
 
-  const create = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const create = async (startNow = false) => {
     if (
       !projectId ||
       !context?.available ||
       creating ||
+      creatingRef.current ||
+      readingImages ||
+      readingImagesRef.current ||
+      improving ||
+      improvementRef.current !== null ||
       createOutcomeUncertain ||
       metadataLoading ||
       loadedConnectorRevision === null ||
@@ -827,6 +985,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
     ) {
       return;
     }
+    creatingRef.current = true;
     setCreating(true);
     setCreateError(null);
     try {
@@ -843,6 +1002,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
           connectorRevision: loadedConnectorRevision,
           title,
           description,
+          images,
           destinationId,
           issueType: context.source === 'jira' ? issueType : null,
           statusId,
@@ -855,12 +1015,28 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
         submittedScope,
         assigneeId
       );
-      onCreated?.(result);
+      // Creation is final even if a callback, navigation, or agent start fails.
+      try { onCreated?.(result); } catch { /* Preserve the successful issue. */ }
       toast.success(`${result.item.key} created in ${sourceName(result.item.source)}`);
       if (result.warnings.length > 0) {
         toast.warning(result.warnings.join(' '));
       }
       onOpenChange(false);
+      const identity = { projectId: result.item.bbProjectId, source: result.item.source, locator: result.item.locator };
+      try {
+        if (startNow) {
+          const { record } = await rpc.call('factoryStartTask', {
+            ...identity, contextThreadId: bbContext.projectId === identity.projectId ? bbContext.threadId : null
+          });
+          const run = record.runs.at(-1);
+          if (record.automationError || run?.error) toast.warning(record.automationError ?? run!.error!);
+          if (run?.threadId) { requestTaskboardOpen(run.threadId); navigate.toThread(run.threadId); return; }
+        }
+        navigate.toPluginPanel(PANEL_PATH, { subPath: originalTicketPath(identity) });
+      } catch (error) {
+        toast.error(`Issue created. ${startNow ? 'Could not start work' : 'Could not open Taskboard'}: ${describeError(error)}`);
+        try { navigate.toPluginPanel(PANEL_PATH, { subPath: originalTicketPath(identity) }); } catch { /* Creation already succeeded. */ }
+      }
     } catch (error) {
       const message = describeError(error);
       const uncertain = message.includes(CREATE_OUTCOME_UNCERTAIN_MARKER);
@@ -869,12 +1045,16 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
         message.replace(CREATE_OUTCOME_UNCERTAIN_MARKER, '').trim()
       );
     } finally {
+      creatingRef.current = false;
       setCreating(false);
     }
   };
 
   const canSubmit =
     context?.available === true &&
+    !improving &&
+    !readingImages &&
+    (images.length === 0 || context.source === 'linear') &&
     !createOutcomeUncertain &&
     !metadataLoading &&
     loadedConnectorRevision !== null &&
@@ -897,7 +1077,7 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
             <p className="text-sm font-medium">Prompt copied for review</p>
             <p className="text-xs text-muted-foreground">
               Your prompt was copied into these editable fields. Nothing is
-              created until you select Create.
+              created until you select Create only or Start now.
             </p>
           </div>
         </div>
@@ -913,8 +1093,9 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
           autoFocus
           maxLength={500}
           placeholder="What needs to be done?"
-          disabled={creating}
+          disabled={creating || improving}
           onChange={event => {
+            setOriginalDraft(null);
             setTitle(event.target.value);
             setCreateError(null);
           }}
@@ -934,8 +1115,9 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
           rows={9}
           maxLength={100_000}
           placeholder="Add context, acceptance criteria, or links…"
-          disabled={creating}
+          disabled={creating || improving}
           onChange={event => {
+            setOriginalDraft(null);
             setDescription(event.target.value);
             setCreateError(null);
           }}
@@ -945,6 +1127,56 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
           text.
         </p>
       </div>
+      <div className="grid gap-2">
+        <div className="flex items-center gap-2">
+          <Button type="button" size="sm" variant="ghost" disabled={creating || improving || readingImages}
+            onClick={() => imageInput.current?.click()}>
+            <Icon name="Plus" className="size-3.5" />Add images
+          </Button>
+          <span role="status" className="text-xs text-muted-foreground">{readingImages ? 'Reading images...' : images.length ? `${images.length} attached` : ''}</span>
+          <input ref={imageInput} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden
+            onChange={event => { void addImages(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
+        </div>
+        {images.length > 0 && <div className="tb-ticket-images">
+          {images.map((image, index) => <figure key={`${index}-${image.name}`}>
+            <img src={image.dataUrl} alt={image.name} />
+            <figcaption title={image.name}>{image.name}</figcaption>
+            <Button type="button" variant="ghost" size="icon" aria-label={`Remove image ${index + 1}`}
+              disabled={creating || improving} onClick={() => setImages(current => current.filter((_, i) => i !== index))}>
+              <Icon name="X" className="size-3.5" />
+            </Button>
+          </figure>)}
+        </div>}
+        {images.length > 0 && context?.source !== 'linear' && <p role="alert" className="text-xs text-destructive">Image uploads are currently available for Linear only.</p>}
+        {imageError && <p role="alert" className="text-xs text-destructive">{imageError}</p>}
+      </div>
+      <div className="flex flex-wrap items-center gap-2" aria-busy={improving}>
+        <Button type="button" size="sm" variant="ghost"
+          disabled={!improving && (creating || createOutcomeUncertain || improvementUncertain ||
+            !projectId || !(title.trim() || description.trim()))}
+          onClick={() => void (improving ? cancelImprovement() : improveDraft())}>
+          <Icon name={improving ? 'X' : 'AiContentGenerator01'} className="size-4 shrink-0" />
+          {improving ? 'Cancel improvement' : 'Improve title & description'}
+        </Button>
+        {originalDraft && <Tooltip>
+          <TooltipTrigger asChild>
+            <Button type="button" variant="ghost" size="icon" aria-label="Undo improvement"
+              disabled={creating || improving}
+              onClick={() => {
+                setTitle(originalDraft.title);
+                setDescription(originalDraft.description);
+                setOriginalDraft(null);
+              }}>
+              <Icon name="RotateCcw" className="size-4" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Undo improvement</TooltipContent>
+        </Tooltip>}
+        <span role="status" className="text-xs text-muted-foreground">
+          {improving ? 'Improving draft...' : originalDraft ? 'Draft updated' : ''}
+        </span>
+      </div>
+      {improvementError && <p role="alert" className="text-xs text-destructive break-words">{improvementError}</p>}
     </>
   );
 
@@ -1022,7 +1254,11 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
             </Button>
           </div>
         ) : (
-          <form id={formId} className="grid gap-4" onSubmit={create}>
+          <form id={formId} className="grid gap-4" onSubmit={event => { event.preventDefault(); void create(false); }}
+            onPaste={event => {
+              const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'));
+              if (files.length) { event.preventDefault(); event.stopPropagation(); void addImages(files); }
+            }}>
             <div className="grid gap-1.5">
               <label
                 htmlFor={`${formId}-destination`}
@@ -1222,7 +1458,11 @@ function CreateIssueDialog(props: CreateIssueDialogProps) {
                 disabled={!canSubmit || creating}
                 aria-describedby={metadataError ? metadataErrorId : undefined}
               >
-                {creating ? 'Creating…' : `Create ${sourceName(context.source)} issue`}
+                {creating ? 'Creating...' : 'Create only'}
+              </Button>
+              <Button type="button" size="sm" variant="outline" disabled={!canSubmit || creating}
+                onClick={() => void create(true)}>
+                <Icon name="AiContentGenerator01" className="size-3.5" />Start now
               </Button>
             </DialogFooter>
           </form>
@@ -1295,11 +1535,16 @@ function ComposerCreateIssueAction() {
   const composer = useComposer();
   const { projectId: contextProjectId } = useBbContext();
   const [capturedPrompt, setCapturedPrompt] = useState<string | null>(null);
+  const [capturedImages, setCapturedImages] = useState<TicketImage[]>([]);
+  const [attachmentWarning, setAttachmentWarning] = useState<string | undefined>();
+  const [capturing, setCapturing] = useState(false);
   const projectId =
     view.scope.kind === 'new-thread'
       ? (view.scope.projectId ?? contextProjectId)
       : contextProjectId;
-  const hasPrompt = view.draft.text.trim().length > 0;
+  const currentProjectRef = useRef(projectId);
+  currentProjectRef.current = projectId;
+  const hasPrompt = view.draft.text.trim().length > 0 || view.draft.attachmentCount > 0;
   const guidance = !projectId
     ? 'Choose a project to create an issue'
     : !hasPrompt
@@ -1319,9 +1564,9 @@ function ComposerCreateIssueAction() {
                 className="size-7 bg-transparent text-foreground hover:bg-state-hover"
                 aria-label="Create Taskboard issue"
                 data-taskboard-create-button
-                disabled={!projectId || !hasPrompt || view.run.isSubmitting}
+                disabled={!projectId || !hasPrompt || view.run.isSubmitting || capturing}
                 onMouseDown={event => event.preventDefault()}
-                onClick={() => {
+                onClick={async () => {
                   if (!projectId) {
                     toast.error('Choose a BB project before creating an issue.');
                     return;
@@ -1333,7 +1578,19 @@ function ComposerCreateIssueAction() {
                     composer.focus();
                     return;
                   }
-                  setCapturedPrompt(view.draft.text);
+                  const prompt = view.draft.text;
+                  setCapturing(true);
+                  setCapturedImages([]); setAttachmentWarning(undefined);
+                  try {
+                    const captured = await clipboardTicketImages();
+                    setCapturedImages(captured);
+                    if (view.draft.attachmentCount > captured.length) setAttachmentWarning('BB cannot expose existing composer attachments here. Paste any missing images into this ticket.');
+                  } catch {
+                    if (view.draft.attachmentCount > 0) setAttachmentWarning('Could not read clipboard images. Paste the composer images into this ticket.');
+                  } finally {
+                    if (currentProjectRef.current === projectId) setCapturedPrompt(prompt);
+                    setCapturing(false);
+                  }
                 }}
               >
                 <Icon name="Ticket" className="size-4" aria-hidden="true" />
@@ -1351,6 +1608,8 @@ function ComposerCreateIssueAction() {
               if (!nextOpen) setCapturedPrompt(null);
             }}
             initialPrompt={capturedPrompt}
+            initialImages={capturedImages}
+            attachmentWarning={attachmentWarning}
             onCreated={result => {
               composer.insertMention(result.mention);
               composer.focus();
@@ -2481,7 +2740,7 @@ function TrackerFilterBar({
     options.filter(option => matchesFacet(option.label));
   const matchingFacetValueCount =
     (showSourceFilter
-      ? ([ALL_SOURCES, 'linear', 'github', 'jira'] as const).filter(option =>
+      ? SOURCE_FILTER_OPTIONS.filter(option =>
           matchesFacet(
             option === ALL_SOURCES ? 'All sources' : sourceName(option)
           )
@@ -2616,7 +2875,7 @@ function TrackerFilterBar({
                 {showSourceFilter ? (
                   <>
                     <FilterSectionLabel filter="source" />
-                    {([ALL_SOURCES, 'linear', 'github', 'jira'] as const)
+                    {SOURCE_FILTER_OPTIONS
                       .filter(option =>
                         matchesFacet(
                           option === ALL_SOURCES
@@ -2826,7 +3085,7 @@ function TrackerFilterBar({
             label={FILTER_PRESENTATION.source.label}
             selectedNames={source === ALL_SOURCES ? [] : [sourceName(source)]}
           >
-            {([ALL_SOURCES, 'linear', 'github', 'jira'] as const).map(
+            {SOURCE_FILTER_OPTIONS.map(
               option => (
                 <DropdownMenuCheckboxItem
                   key={option}
@@ -3552,6 +3811,11 @@ function KanbanCard({
     .slice(0, 2);
 
   return (
+    <div className="tb-kanban-card group w-full rounded-md px-3 py-2.5 text-left"
+      data-state-category={item.stateCategory}
+      data-status-tone={workflowStatusTone(item.status, item.stateCategory)}
+      data-picked-up={pickedUp ? 'true' : 'false'}
+      data-pending={pending ? 'true' : 'false'}>
     <button
       type="button"
       draggable={!pending && !moveDisabled}
@@ -3571,7 +3835,7 @@ function KanbanCard({
       onKeyDown={onKeyDown}
       onClick={onOpen}
       className={cn(
-        'tb-kanban-card group w-full rounded-md px-3 py-2.5 text-left transition-[border-color,background-color,opacity,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'block w-full rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         composerDragEnabled && 'cursor-grab active:cursor-grabbing'
       )}
     >
@@ -3625,6 +3889,10 @@ function KanbanCard({
         ) : null}
       </span>
     </button>
+    {!['done', 'canceled'].includes(item.stateCategory) && <div className="mt-2 border-t border-border-hairline pt-2">
+      <StartTaskButton item={item} disabled={pending} />
+    </div>}
+    </div>
   );
 }
 
@@ -4191,7 +4459,9 @@ function TrackerList({
   }, [preferenceScope, projectId, rpc]);
 
   const loadItems = useCallback(async () => {
-    if (!boardSettingsReady) return;
+    // First paint must not wait on the board-settings RPC: items use the
+    // in-memory defaults until the real settings arrive (this effect reruns
+    // on boardSettingsReady and re-applies the committed view).
     const requestRevision = ++requestRevisionRef.current;
     if (projectId !== null) setAuthoritativeProvider(null);
     setError(null);
@@ -4810,11 +5080,11 @@ function DetailMetadata({
     ['Updated', formatUpdatedAt(item.updatedAt)]
   ] as const;
   return (
-    <dl className={cn('grid grid-cols-2 gap-x-4 gap-y-3', className)}>
+    <dl className={cn('tb-detail-metadata grid grid-cols-2 gap-x-4 gap-y-3', className)}>
       {fields.map(([label, value]) => (
         <div key={label} className="min-w-0">
           <dt className="text-xs text-muted-foreground">{label}</dt>
-          <dd className="truncate text-sm font-medium">{value}</dd>
+          <dd className="truncate text-sm font-medium" title={value}>{value}</dd>
         </div>
       ))}
     </dl>
@@ -4929,10 +5199,8 @@ function TrackerDetail({
     );
   }
 
-  const prompt = formatWorkItemHandoffPrompt(item);
-
   return (
-    <div className="@container flex min-h-full flex-col">
+    <div className="tb-issue-detail @container flex min-h-full flex-col">
       <div className="tb-detail-frame flex flex-1 items-stretch">
         <article className="mx-auto w-full min-w-0 max-w-[52rem] flex-1 px-5 pb-16 pt-7 @3xl:px-10 @3xl:pt-10">
           <div className="mb-3 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
@@ -4944,7 +5212,7 @@ function TrackerDetail({
             />
             <SourceMark source={item.source} />
           </div>
-          <div className="flex flex-col gap-4 @lg:flex-row @lg:items-start">
+          <div className="flex flex-col gap-4 @[60rem]:flex-row @[60rem]:items-start">
             <h1 className="min-w-0 flex-1 text-2xl font-semibold leading-tight">
               {item.title}
             </h1>
@@ -4966,24 +5234,14 @@ function TrackerDetail({
                   Add to chat
                 </Button>
               ) : null}
-              <Button
-                size="sm"
-                onClick={() =>
-                  navigate.toCompose({
-                    initialPrompt: prompt,
-                    focusPrompt: true
-                  })
-                }
-              >
-                <Icon name="AiContentGenerator01" className="size-3.5" />
-                Send to agent
-              </Button>
             </div>
           </div>
 
+          <FactoryProgress item={item} />
+
           <DetailMetadata
             item={item}
-            className="tb-detail-meta mt-5 border-y py-4 @[45rem]:hidden"
+            className="tb-detail-meta mt-5 border-y py-4"
           />
 
           {item.labels.length > 0 ? (
@@ -5032,7 +5290,7 @@ function TrackerDetail({
           ) : null}
         </article>
 
-        <aside className="hidden w-56 shrink-0 border-l border-border-hairline py-10 pl-4 pr-6 @[45rem]:block">
+        <aside className="tb-detail-aside hidden w-56 shrink-0 border-l border-border-hairline py-10 pl-4 pr-6">
           <DetailMetadata item={item} className="grid-cols-1" />
         </aside>
       </div>
@@ -5044,9 +5302,11 @@ function configFingerprint(config: ProjectConfigView): string {
   return JSON.stringify({
     source: config.source,
     linearTeamKey: config.linearTeamKey,
+    linearFinishedDays: config.linearFinishedDays,
     jiraBaseUrl: config.jiraBaseUrl,
     jiraEmail: config.jiraEmail,
-    jiraJql: config.jiraJql
+    jiraJql: config.jiraJql,
+    gitlabProjectRef: config.gitlabProjectRef
   });
 }
 
@@ -5158,6 +5418,16 @@ function ProjectConfigForm({
         setError('Add a Linear team key for this project.');
         return;
       }
+      if (
+        !Number.isInteger(config.linearFinishedDays) ||
+        config.linearFinishedDays < 0 ||
+        config.linearFinishedDays > LINEAR_FINISHED_DAYS_MAX
+      ) {
+        setError(
+          `Show finished issues for 0 to ${LINEAR_FINISHED_DAYS_MAX} whole days.`
+        );
+        return;
+      }
       if (!linearWillBeConfigured && linearCredential.operation !== 'clear') {
         setError('Add a Linear API key for this project.');
         return;
@@ -5196,6 +5466,27 @@ function ProjectConfigForm({
       );
       return;
     }
+    if (config.source === 'gitlab') {
+      const ref = config.gitlabProjectRef.trim();
+      const validRef =
+        ref !== '' &&
+        !/\s/u.test(ref) &&
+        !ref.includes('#') &&
+        !ref.includes('://') &&
+        /^(?<host>[^/\s]+)\/(?<path>[^/\s]+\/[^/\s]+.*)$/u.test(ref);
+      if (!validRef) {
+        setError(
+          'Add a host-qualified GitLab project ref, e.g. gitlab.com/group/app.'
+        );
+        return;
+      }
+      if (!baseline.gitlabConfigured) {
+        setError(
+          'Sign in to GitLab with the glab CLI (glab auth login), then press Save.'
+        );
+        return;
+      }
+    }
 
     setSaving(true);
     onSavingChange(true);
@@ -5204,9 +5495,11 @@ function ProjectConfigForm({
         projectId: config.projectId,
         source: config.source,
         linearTeamKey: config.linearTeamKey.trim(),
+        linearFinishedDays: config.linearFinishedDays,
         jiraBaseUrl,
         jiraEmail: config.jiraEmail.trim(),
         jiraJql: config.jiraJql.trim(),
+        gitlabProjectRef: config.gitlabProjectRef.trim(),
         linearCredential,
         jiraCredential
       });
@@ -5406,6 +5699,33 @@ function ProjectConfigForm({
                 }}
               />
             </label>
+            <label className="space-y-1.5 text-xs font-medium">
+              Show finished issues{' '}
+              <span className="font-normal text-muted-foreground">
+                (days, 0 hides them)
+              </span>
+              <Input
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={LINEAR_FINISHED_DAYS_MAX}
+                step={1}
+                aria-label="Show Linear issues finished within days"
+                value={String(config.linearFinishedDays)}
+                className="tb-field tb-field-mono"
+                disabled={saving}
+                onChange={event => {
+                  setConfig({
+                    ...config,
+                    linearFinishedDays:
+                      event.target.value === ''
+                        ? 0
+                        : Number(event.target.value)
+                  });
+                  setSaved(false);
+                }}
+              />
+            </label>
           </div>
           {baseline.linearCredentialConfigured ? (
             <Button
@@ -5548,6 +5868,52 @@ function ProjectConfigForm({
               {removeJira ? 'Keep Jira credential' : 'Remove Jira credential'}
             </Button>
           ) : null}
+        </section>
+      ) : null}
+
+      {config.source === 'gitlab' ? (
+        <section
+          className={cardClass}
+          aria-labelledby="gitlab-connector-title"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3
+                id="gitlab-connector-title"
+                className="text-sm font-semibold"
+              >
+                <span className="mr-2 inline-flex items-center">
+                  <SourceGlyph source="gitlab" />
+                </span>
+                GitLab
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                Uses the glab CLI configuration on this machine — no token is
+                stored by Taskboard. Workflow columns come from{' '}
+                <code>status/&lt;name&gt;</code> labels; closing a column{' '}
+                closes the issue.
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 grid gap-3 @lg:grid-cols-2">
+            <label className="space-y-1.5 text-xs font-medium @lg:col-span-2">
+              GitLab project (host/path)
+              <Input
+                aria-label="GitLab project"
+                value={config.gitlabProjectRef}
+                placeholder="gitlab.com/group/app"
+                className="tb-field tb-field-mono"
+                disabled={saving}
+                onChange={event => {
+                  setConfig({
+                    ...config,
+                    gitlabProjectRef: event.target.value
+                  });
+                  setSaved(false);
+                }}
+              />
+            </label>
+          </div>
         </section>
       ) : null}
 
@@ -6773,9 +7139,11 @@ function useTaskboardComposerDrop(
 }
 
 function TaskboardRightPanel({
-  projectId
+  projectId,
+  threadId
 }: {
   projectId: string | null | undefined;
+  threadId?: string;
 }) {
   const rpc = useRpc<TaskboardRpcContract>();
   const navigate = useBbNavigate();
@@ -6817,6 +7185,18 @@ function TaskboardRightPanel({
     setItemRoute(null);
     setRefreshError(null);
   }, [projectId]);
+  useEffect(() => {
+    let canceled = false;
+    if (!threadId || !projectId) return;
+    void rpc.call('factoryForThread', { threadId }).then(({ record }) => {
+      if (!canceled && record?.projectId === projectId) {
+        setItemRoute({ kind: 'item', projectId, source: record.source, locator: record.locator });
+      }
+    }).catch(error => {
+      if (!canceled) setRefreshError(describeError(error));
+    });
+    return () => { canceled = true; };
+  }, [projectId, threadId, rpc]);
   useEffect(() => {
     const syncPinned = () => setPinned(loadRightPanelPinned());
     const syncStoredPin = (event: StorageEvent) => {
@@ -7044,7 +7424,7 @@ function TaskboardThreadPanel({ threadId }: PluginThreadPanelProps) {
     };
   }, [fallbackProjectId, rpc, threadId]);
 
-  return <TaskboardRightPanel projectId={projectId} />;
+  return <TaskboardRightPanel projectId={projectId} threadId={threadId} />;
 }
 
 function TaskboardNewThreadPanel({ projectId }: PluginNewThreadPanelProps) {
@@ -7071,6 +7451,18 @@ function TaskboardThreadHeaderAction({
   );
 
   useEffect(() => {
+    const openOnce = () => {
+      if (consumeTaskboardOpen(threadId)) openTaskboard(false);
+    };
+    const timeout = window.setTimeout(openOnce, 0);
+    window.addEventListener(TASKBOARD_OPEN_EVENT, openOnce);
+    return () => {
+      window.clearTimeout(timeout);
+      window.removeEventListener(TASKBOARD_OPEN_EVENT, openOnce);
+    };
+  }, [openTaskboard, threadId]);
+
+  useEffect(() => {
     if (
       !loadRightPanelPinned() ||
       autoOpenedThreadRef.current === threadId
@@ -7091,16 +7483,15 @@ function TaskboardThreadHeaderAction({
             variant="ghost"
             size="icon"
             className="size-7"
-            aria-label="Pin Taskboard on the right"
+            aria-label="Open Taskboard on the right"
             onClick={() => {
-              storeRightPanelPinned(true);
               openTaskboard(true);
             }}
           >
             <Icon name="PanelRight" className="size-4" />
           </Button>
         </TooltipTrigger>
-        <TooltipContent>Pin Taskboard on the right</TooltipContent>
+        <TooltipContent>Open Taskboard on the right</TooltipContent>
       </Tooltip>
     </TooltipProvider>
   );
@@ -7379,9 +7770,15 @@ function TaskboardSettingsInfo() {
 }
 
 export default definePluginApp(app => {
+  registerPreparationApp(app);
+  app.slots.experimental_threadHeaderAction({
+    id: 'taskboard-live-progress',
+    title: 'Task progress',
+    component: FactoryThreadProgress
+  });
   app.composer.customize({
     id: 'create-taskboard-issue',
-    scopes: ['thread', 'new-thread'],
+    scopes: ['new-thread'],
     actions: [
       { id: 'create-issue', component: ComposerCreateIssueAction }
     ]
