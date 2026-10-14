@@ -181,6 +181,17 @@ export function createFactoryService(
           throw new Error('Linked native session changed workspace. Restore the implementation environment before continuing.');
         }
         run.environmentId = thread.environmentId;
+        if (run.environmentId && (!run.hostId || !run.checkoutRoot)) {
+          try {
+            const workspace = await sdk.environments.get({ environmentId: run.environmentId });
+            if (workspace.projectId === record.projectId && workspace.hostId && workspace.path) {
+              run.hostId = workspace.hostId;
+              run.checkoutRoot = workspace.path;
+            }
+          } catch {
+            // Keep the native session linked while its environment is temporarily unavailable.
+          }
+        }
         const events = await sdk.threads.events.list({
           threadId: run.threadId, afterSeq: String(run.cursor), order: 'asc', limit: '100', signal
         });
@@ -536,11 +547,15 @@ export function createFactoryService(
         }
         run.threadId = thread.id;
         run.environmentId = thread.environmentId;
-        const workspace = thread.environmentId
-          ? await sdk.environments.get({ environmentId: thread.environmentId }) : null;
-        if (workspace?.projectId === record.projectId) {
-          run.hostId = workspace.hostId;
-          run.checkoutRoot = workspace.path ?? null;
+        try {
+          const workspace = thread.environmentId
+            ? await sdk.environments.get({ environmentId: thread.environmentId }) : null;
+          if (workspace?.projectId === record.projectId) {
+            run.hostId = workspace.hostId;
+            run.checkoutRoot = workspace.path ?? null;
+          }
+        } catch {
+          // The recovered thread is authoritative; its workspace can resolve on the next observation.
         }
         run.status = 'running';
         run.error = null;
