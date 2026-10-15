@@ -313,11 +313,15 @@ export function normalizeUsage(
   };
 }
 
-export function formatUsedPercent(value: number, locale?: string): string {
+export function displayUsagePercent(value: number, showRemaining = false): number {
+  return showRemaining ? Math.max(0, Math.min(100, 100 - value)) : value;
+}
+
+export function formatUsedPercent(value: number, locale?: string, showRemaining = false): string {
   if (!Number.isFinite(value)) return "—";
   return new Intl.NumberFormat(locale, {
     maximumFractionDigits: 1,
-  }).format(value);
+  }).format(displayUsagePercent(value, showRemaining));
 }
 
 export function formatResetCredits(availableCount: number): string {
@@ -347,12 +351,14 @@ export function formatFetchedAt(value: string, locale?: string): string {
   }).format(date)}`;
 }
 
-export function formatCost(cost: UsageCost, locale?: string): string {
+export function formatCost(cost: UsageCost, locale?: string, showRemaining = false): string {
   const format = new Intl.NumberFormat(locale, {
     style: "currency",
     currency: "USD",
   });
-  return `${format.format(cost.usedUsdCents / 100)} of ${format.format(cost.limitUsdCents / 100)}`;
+  return showRemaining
+    ? `${format.format(Math.max(0, cost.limitUsdCents - cost.usedUsdCents) / 100)} remaining of ${format.format(cost.limitUsdCents / 100)}`
+    : `${format.format(cost.usedUsdCents / 100)} of ${format.format(cost.limitUsdCents / 100)}`;
 }
 
 export function providerStatusLabel(status: ProviderStatus): string {

@@ -1,5 +1,6 @@
 import {
   formatUsedPercent,
+  displayUsagePercent,
   type ProviderUsage,
   type UsageWindow,
 } from "./usage.ts";
@@ -48,6 +49,7 @@ export function inUseOverviewItems(
 
 export function cumulativeInUseUsage(
   items: readonly SidebarUsageOverviewItem[],
+  showRemaining = false,
 ): CumulativeInUseUsage {
   const active = inUseOverviewItems(items).filter(
     (item) => item.selection.window !== null,
@@ -56,7 +58,7 @@ export function cumulativeInUseUsage(
     return { percent: null, count: 0, names: [] };
   }
   const percent = active.reduce(
-    (sum, item) => sum + (item.selection.window?.usedPercent ?? 0),
+    (sum, item) => sum + displayUsagePercent(item.selection.window!.usedPercent, showRemaining),
     0,
   );
   return {
@@ -159,12 +161,12 @@ export function sidebarUsageDetailRows(
   ];
 }
 
-export function sidebarUsageSummary(provider: ProviderUsage): string {
+export function sidebarUsageSummary(provider: ProviderUsage, showRemaining = false): string {
   const { fiveHour, weekly } = sidebarUsageWindows(provider);
   const fiveHourValue =
-    fiveHour === null ? "—" : formatUsedPercent(fiveHour.usedPercent);
+    fiveHour === null ? "—" : formatUsedPercent(fiveHour.usedPercent, undefined, showRemaining);
   const weeklyValue =
-    weekly === null ? "—" : formatUsedPercent(weekly.usedPercent);
+    weekly === null ? "—" : formatUsedPercent(weekly.usedPercent, undefined, showRemaining);
   return `${fiveHourValue}% 5h · ${weeklyValue}% wk`;
 }
 
@@ -242,10 +244,11 @@ export function selectSidebarUsagePrimary(
 
 export function sidebarUsagePrimarySelectionSummary(
   selection: SidebarUsagePrimarySelection,
+  showRemaining = false,
 ): string {
   return selection.window === null
     ? "—%"
-    : `${formatUsedPercent(selection.window.usedPercent)}%`;
+    : `${formatUsedPercent(selection.window.usedPercent, undefined, showRemaining)}%`;
 }
 
 export function sidebarUsagePrimaryAccessibleText(
@@ -253,14 +256,15 @@ export function sidebarUsagePrimaryAccessibleText(
   compactLimit: CompactLimitOption,
   selection: SidebarUsagePrimarySelection,
   expanded = false,
+  showRemaining = false,
 ): string {
-  const prefix = `${providerName} compact usage: ${compactLimit} configured`;
+  const prefix = `${providerName} compact ${showRemaining ? "remaining quota" : "usage"}: ${compactLimit} configured`;
   const action = `${expanded ? "Close" : "Open"} ${providerName} usage details.`;
   if (selection.window === null || selection.actualKind === null) {
     return `${prefix}; no usage window is available. ${action}`;
   }
 
-  const actual = `${selection.actualKind} ${sidebarUsagePrimarySelectionSummary(selection)}`;
+  const actual = `${selection.actualKind} ${sidebarUsagePrimarySelectionSummary(selection, showRemaining)}${showRemaining ? " remaining" : ""}`;
   switch (selection.fallback) {
     case "none":
       return `${prefix}; showing ${actual}. ${action}`;
@@ -283,9 +287,11 @@ export function sidebarUsagePrimaryWindow(
 export function sidebarUsagePrimarySummary(
   provider: ProviderUsage,
   compactLimit: CompactLimitOption,
+  showRemaining = false,
 ): string {
   return sidebarUsagePrimarySelectionSummary(
     selectSidebarUsagePrimary(provider, undefined, compactLimit),
+    showRemaining,
   );
 }
 

@@ -109,6 +109,7 @@ export const usageRpcContract = defineRpcContract({
       .object({
         enabledProviderIds: z.array(z.enum(SIDEBAR_PROVIDER_IDS)),
         compactLimit: z.enum(COMPACT_LIMIT_OPTIONS),
+        showRemaining: z.boolean(),
       })
       .strict(),
   },
@@ -195,6 +196,12 @@ export default function plugin(bb: BbPluginApi) {
       description: "Show Google Antigravity usage in the sidebar footer.",
       default: false,
     },
+    showRemaining: {
+      type: "boolean",
+      label: "Show remaining quota",
+      description: "Show quota left instead of quota used in percentages, bars, and credit allowances.",
+      default: false,
+    },
     compactLimit: {
       type: "select",
       label: "Compact limit",
@@ -214,6 +221,7 @@ export default function plugin(bb: BbPluginApi) {
       return {
         enabledProviderIds: enabledSidebarProviderIds(preferences),
         compactLimit: normalizeCompactLimitOption(preferences.compactLimit),
+        showRemaining: preferences.showRemaining,
       };
     },
     async getUsage({ threadId }) {

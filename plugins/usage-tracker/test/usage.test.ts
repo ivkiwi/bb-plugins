@@ -7,6 +7,7 @@ import {
 } from "../lib/load-usage.ts";
 import {
   clampPercent,
+  displayUsagePercent,
   formatCost,
   formatFetchedAt,
   formatResetTime,
@@ -530,6 +531,25 @@ test("selects the configured compact usage window", () => {
   assert.equal(sidebarUsagePrimarySummary(provider, "Five-hour"), "120%");
 });
 
+test("shows remaining quota without changing measurements or warning severity", () => {
+  for (const [used, remaining] of [[0, 100], [17.25, 82.75], [97, 3], [100, 0], [120, 0], [-5, 100]]) {
+    assert.equal(displayUsagePercent(used, true), remaining);
+    assert.equal(displayUsagePercent(used), used);
+  }
+  assert.equal(formatUsedPercent(17.25, "en-US", true), "82.8");
+  assert.equal(formatUsedPercent(Number.NaN, "en-US", true), "—");
+  const provider = normalizeUsage(healthyResponse(), { id: null, name: null }).providers[0]!;
+  assert.equal(sidebarUsagePrimarySummary(provider, "Weekly", true), "82.8%");
+  assert.equal(sidebarUsagePrimarySummary(provider, "Five-hour", true), "0%");
+  assert.match(sidebarUsagePrimaryAccessibleText(
+    provider.name, "Five-hour", selectSidebarUsagePrimary(provider, undefined, "Five-hour"), false, true,
+  ), /0% remaining/u);
+  assert.equal(provider.windows[1]!.usedPercent, 120);
+  assert.equal(usageLevel(provider.windows[1]!.usedPercent), "critical");
+  assert.equal(formatCost({ usedUsdCents: 125, limitUsdCents: 500 }, "en-US", true), "$3.75 remaining of $5.00");
+  assert.equal(formatCost({ usedUsdCents: 600, limitUsdCents: 500 }, "en-US", true), "$0.00 remaining of $5.00");
+});
+
 test("sums compact usage across accounts in use and ignores idle providers", () => {
   const snapshot = normalizeUsage(
     {
@@ -549,6 +569,7 @@ test("sums compact usage across accounts in use and ignores idle providers", () 
   }));
   const cumulative = cumulativeInUseUsage(items);
   assert.equal(cumulative.percent, 19);
+  assert.equal(cumulativeInUseUsage(items, true).percent, 181);
   assert.deepEqual(cumulative.names, ["Codex", "Claude Code"]);
   assert.equal(
     items.find((item) => item.provider.id === "cursor")?.selection.window

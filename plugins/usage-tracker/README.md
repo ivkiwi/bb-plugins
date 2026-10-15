@@ -4,6 +4,21 @@
 
 <h1 align="center">Usage Tracker for BB</h1>
 
+This fork keeps the remaining-quota display and weekly-first details on the
+`usage-tracker-local` branch. Install it with:
+
+```sh
+bb plugin install git:https://github.com/ivkiwi/bb-plugins.git@ref:usage-tracker-local --subdirectory plugins/usage-tracker
+```
+
+The source tracks this fork's branch. Upstream releases do not replace it.
+
+Enable **Show remaining quota** in this plugin's settings to show quota left
+instead of quota consumed. Percentages, bars, pooled-account details, and credit
+allowances follow this setting; warning colors still reflect high consumption.
+It defaults to off. The CLI equivalent is
+`bb plugin config usage-tracker set showRemaining true`.
+
 <p align="center">
   Codex, Claude Code, Cursor, Grok, OpenCode, and Antigravity limits in BB's sidebar footer.
 </p>

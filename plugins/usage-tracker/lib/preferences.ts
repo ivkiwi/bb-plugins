@@ -25,6 +25,7 @@ export interface UsageTrackerPreferences {
   enableOpenCode: boolean;
   enableAntigravity?: boolean;
   compactLimit: CompactLimitOption;
+  showRemaining?: boolean;
 }
 
 type ProviderPreferenceKey = keyof Pick<

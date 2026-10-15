@@ -3,6 +3,7 @@ import {
   formatResetCredits,
   formatResetTime,
   formatUsedPercent,
+  displayUsagePercent,
   providerStatusLabel,
   usageLevel,
   type ProviderUsage,
@@ -47,6 +48,7 @@ interface RpcEnvelope<T> {
 interface PreferencesResult {
   enabledProviderIds: SidebarProviderId[];
   compactLimit: CompactLimitOption;
+  showRemaining: boolean;
 }
 
 interface ResetPrepareResult {
@@ -374,11 +376,11 @@ function mergeSnapshot(
   };
 }
 
-function progressRail(window: UsageWindow | null): HTMLSpanElement {
+function progressRail(window: UsageWindow | null, showRemaining: boolean): HTMLSpanElement {
   const rail = element("span", "usage-tracker-sidebar__rail");
   rail.dataset.level = usageLevel(window?.usedPercent ?? null);
   const fill = element("span", "usage-tracker-sidebar__fill");
-  fill.style.width = `${window?.barPercent ?? 0}%`;
+  fill.style.width = `${window === null ? 0 : displayUsagePercent(window.barPercent, showRemaining)}%`;
   if (window === null) rail.dataset.empty = "true";
   rail.append(fill);
   return rail;
@@ -387,19 +389,21 @@ function progressRail(window: UsageWindow | null): HTMLSpanElement {
 function detailWindowRow(
   label: string,
   window: UsageWindow | null,
+  showRemaining: boolean,
 ): HTMLDivElement {
   const row = element("div", "usage-tracker-sidebar__window");
   row.dataset.level = usageLevel(window?.usedPercent ?? null);
+  row.dataset.primary = String(label === "Weekly limit" && window !== null);
   const heading = element("div", "usage-tracker-sidebar__window-heading");
   heading.append(
     element("span", undefined, label),
     element(
       "strong",
       undefined,
-      window === null ? "—" : `${formatUsedPercent(window.usedPercent)}%`,
+      window === null ? "—" : `${formatUsedPercent(window.usedPercent, undefined, showRemaining)}%`,
     ),
   );
-  row.append(heading, progressRail(window));
+  row.append(heading, progressRail(window, showRemaining));
   row.append(
     element(
       "span",
@@ -412,7 +416,7 @@ function detailWindowRow(
       element(
         "span",
         "usage-tracker-sidebar__cost",
-        `Credits ${formatCost(window.cost)}`,
+        `Credits ${formatCost(window.cost, undefined, showRemaining)}`,
       ),
     );
   }
@@ -532,13 +536,12 @@ function resetSection(
   return section;
 }
 
-function appendDetailRows(container: HTMLElement, provider: ProviderUsage): void {
-  const detailRows = sidebarUsageDetailRows(provider);
-  container.dataset.hasFiveHour = String(
-    detailRows.some((row) => row.label === "5-hour limit"),
+function appendDetailRows(container: HTMLElement, provider: ProviderUsage, showRemaining: boolean): void {
+  const detailRows = sidebarUsageDetailRows(provider).sort(
+    (left, right) => Number(right.label === "Weekly limit") - Number(left.label === "Weekly limit"),
   );
   container.append(
-    ...detailRows.map(({ label, window }) => detailWindowRow(label, window)),
+    ...detailRows.map(({ label, window }) => detailWindowRow(label, window, showRemaining)),
   );
 }
 
@@ -557,6 +560,7 @@ function accountSection(
   subtitle: string | null,
   usage: ProviderUsage,
   onSelect: (() => void) | null,
+  showRemaining: boolean,
 ): HTMLDivElement {
   const section = element("div", "usage-tracker-sidebar__account");
   section.dataset.status = usage.status;
@@ -565,7 +569,7 @@ function accountSection(
   if (subtitle !== null) heading.append(element("span", undefined, subtitle));
   const rows = element("div", "usage-tracker-sidebar__account-windows");
   if (usage.status === "ok" || usage.windows.length > 0) {
-    appendDetailRows(rows, usage);
+    appendDetailRows(rows, usage, showRemaining);
   }
   if (onSelect !== null) {
     const action = element(
@@ -593,6 +597,7 @@ function detailsCard(
   refresh: HTMLButtonElement,
   resetActions: ResetCardActions,
   onSelectAccount: ((accountId: string) => void) | null,
+  showRemaining: boolean,
 ): HTMLDivElement {
   const card = element("div", "usage-tracker-sidebar__details");
   card.id = detailsId(provider.id);
@@ -613,7 +618,7 @@ function detailsCard(
       provider.accounts !== undefined && provider.accounts.length > 0
         ? `Account Pooler · ${provider.accounts.length} account${provider.accounts.length === 1 ? "" : "s"}`
         : provider.status === "ok"
-          ? "Subscription usage"
+          ? showRemaining ? "Subscription quota remaining" : "Subscription usage"
           : providerStatusLabel(provider.status),
     ),
   );
@@ -661,11 +666,12 @@ function detailsCard(
           isCurrent || onSelectAccount === null
             ? null
             : () => onSelectAccount(account.id),
+          showRemaining,
         );
       }),
     );
   } else {
-    appendDetailRows(windows, provider);
+    appendDetailRows(windows, provider, showRemaining);
   }
   card.append(header, windows);
 
@@ -692,6 +698,7 @@ function overviewCard(
   onClose: () => void,
   onSelect: (providerId: SidebarProviderId) => void,
   refresh: HTMLButtonElement,
+  showRemaining: boolean,
 ): HTMLDivElement {
   const card = element(
     "div",
@@ -739,6 +746,8 @@ function overviewCard(
         item.provider.name,
         compactLimit,
         item.selection,
+        false,
+        showRemaining,
       ),
     );
 
@@ -762,9 +771,9 @@ function overviewCard(
     const reading = element(
       "span",
       "usage-tracker-sidebar__reading",
-      sidebarUsagePrimarySelectionSummary(item.selection),
+      sidebarUsagePrimarySelectionSummary(item.selection, showRemaining),
     );
-    row.append(providerMark, copy, progressRail(item.selection.window), reading);
+    row.append(providerMark, copy, progressRail(item.selection.window, showRemaining), reading);
     row.addEventListener("click", () => onSelect(providerId));
     list.append(row);
   }
@@ -790,6 +799,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
   let currentSnapshot: UsageSnapshot | null = null;
   let enabledProviderIds = readCachedProviderIds();
   let compactLimit = readCachedCompactLimit();
+  let showRemaining = false;
   let selectedProviderId: SidebarProviderId | null = null;
   let isOverviewOpen = false;
   let isLoading = false;
@@ -1082,6 +1092,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
           (accountId) => {
             void selectPooledAccount(providerId, accountId);
           },
+          showRemaining,
         ),
       );
     } else if (isOverviewOpen && items.length > 2) {
@@ -1102,6 +1113,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
             render();
           },
           refreshButton(),
+          showRemaining,
         ),
       );
     }
@@ -1109,25 +1121,26 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
     const strip = element("div", "usage-tracker-sidebar__strip");
     strip.dataset.providerCount = String(enabledProviderIds.length);
     strip.setAttribute("role", "group");
-    strip.setAttribute("aria-label", "Agent usage limits");
+    strip.setAttribute("aria-label", showRemaining ? "Agent remaining quota" : "Agent usage limits");
 
     if (items.length > 2) {
       const cumulative = cumulativeInUseUsage(items);
+      const displayedCumulative = showRemaining ? cumulativeInUseUsage(items, true) : cumulative;
       const additionalCount = Math.max(
         0,
         items.length - Math.max(cumulative.count, 1),
       );
       const primarySummary =
-        cumulative.percent === null
+        displayedCumulative.percent === null
           ? "—%"
-          : `${formatUsedPercent(cumulative.percent)}%`;
+          : `${formatUsedPercent(displayedCumulative.percent)}%`;
       const overviewIsVisible = isOverviewOpen && selectedProviderId === null;
       const action = overviewIsVisible ? "Close" : "Open";
       const inUseLabel = cumulative.names.join(" and ");
       const accessibleText =
         cumulative.percent === null
           ? `Agent usage overview: no accounts are in use. ${action} usage overview.`
-          : `Agent usage overview: ${primarySummary} across ${inUseLabel} in use; ${additionalCount} additional provider${additionalCount === 1 ? "" : "s"}. ${action} usage overview.`;
+          : `Agent usage overview: ${primarySummary}${showRemaining ? " remaining" : ""} across ${inUseLabel} in use; ${additionalCount} additional provider${additionalCount === 1 ? "" : "s"}. ${action} usage overview.`;
       const summary = element("button", "usage-tracker-sidebar__summary");
       summary.type = "button";
       summary.dataset.level = usageLevel(cumulative.percent);
@@ -1186,6 +1199,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
           compactLimit,
           primary,
           selectedProviderId === providerId,
+          showRemaining,
         );
         const button = element("button", "usage-tracker-sidebar__provider");
         button.type = "button";
@@ -1203,13 +1217,13 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
 
         const mark = element("span", "usage-tracker-sidebar__mark");
         mark.append(providerGlyph(providerId));
-        const primarySummary = sidebarUsagePrimarySelectionSummary(primary);
+        const primarySummary = sidebarUsagePrimarySelectionSummary(primary, showRemaining);
         const reading = element(
           "span",
           "usage-tracker-sidebar__reading",
           isLoading && lastKnownSnapshot === null ? "…" : primarySummary,
         );
-        button.append(mark, progressRail(primary.window), reading);
+        button.append(mark, progressRail(primary.window, showRemaining), reading);
         button.addEventListener("click", () => {
           if (isConsumingReset) return;
           isOverviewOpen = false;
@@ -1335,10 +1349,12 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
       const nextCompactLimit = normalizeCompactLimitOption(
         payload.result.compactLimit,
       );
+      const nextShowRemaining = payload.result.showRemaining === true;
       const newlyEnabled = nextProviderIds.some(
         (providerId) => !enabledProviderIds.includes(providerId),
       );
       const changed =
+        nextShowRemaining !== showRemaining ||
         nextCompactLimit !== compactLimit ||
         nextProviderIds.length !== enabledProviderIds.length ||
         nextProviderIds.some(
@@ -1348,6 +1364,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
 
       enabledProviderIds = nextProviderIds;
       compactLimit = nextCompactLimit;
+      showRemaining = nextShowRemaining;
       if (enabledProviderIds.length <= 2) isOverviewOpen = false;
       if (
         selectedProviderId !== null &&

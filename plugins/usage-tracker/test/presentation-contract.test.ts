@@ -61,7 +61,7 @@ test("shows the current pooled account instead of a combined total", () => {
 test("shows reported credits as readable expanded-detail metadata", () => {
   assert.match(source, /formatCost,/u);
   assert.match(source, /window\?\.cost !== null/u);
-  assert.match(source, /`Credits \$\{formatCost\(window\.cost\)\}`/u);
+  assert.match(source, /`Credits \$\{formatCost\(window\.cost, undefined, showRemaining\)\}`/u);
   assert.match(source, /usage-tracker-sidebar__cost/u);
   assert.match(styles, /\.usage-tracker-sidebar__cost/u);
   assert.doesNotMatch(source, /claude\s+\/usage/iu);
