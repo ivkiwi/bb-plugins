@@ -825,3 +825,37 @@
     animation: none;
   }
 }
+
+.usage-tracker-sidebar__readings {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 0.3125rem;
+  white-space: nowrap;
+  line-height: 1;
+}
+
+.usage-tracker-sidebar__chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.0625rem;
+  color: color-mix(in srgb, var(--usage-sidebar-text) 76%, transparent);
+  font-size: 0.6875rem;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-tracker-sidebar__chip-label {
+  color: var(--usage-sidebar-muted);
+  font-size: 0.5625rem;
+  font-weight: 500;
+}
+
+.usage-tracker-sidebar__chip[data-level="warning"] {
+  color: var(--usage-sidebar-warning);
+}
+
+.usage-tracker-sidebar__chip[data-level="critical"] {
+  color: var(--usage-sidebar-critical);
+}

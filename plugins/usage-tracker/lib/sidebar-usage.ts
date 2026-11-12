@@ -333,3 +333,23 @@ export function mergeLastKnownWindows(
 
   return { ...current, windows };
 }
+
+export interface SidebarUsageCompactReading {
+  short: string;
+  label: string;
+  window: UsageWindow;
+}
+
+function shortWindowLabel(label: string): string {
+  if (label === "5-hour limit") return "5h";
+  if (label === "Weekly limit") return "W";
+  return label.trim().charAt(0).toUpperCase() || "?";
+}
+
+export function sidebarUsageCompactReadings(
+  provider: ProviderUsage,
+): SidebarUsageCompactReading[] {
+  return sidebarUsageDetailRows(provider).flatMap(({ label, window }) =>
+    window === null ? [] : [{ short: shortWindowLabel(label), label, window }],
+  );
+}

@@ -23,6 +23,7 @@ import {
   inUseOverviewItems,
   mergeLastKnownWindows,
   selectSidebarUsagePrimary,
+  sidebarUsageCompactReadings,
   sidebarUsageDetailRows,
   sidebarUsagePrimaryAccessibleText,
   sidebarUsagePrimarySelectionSummary,
@@ -1217,13 +1218,40 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
 
         const mark = element("span", "usage-tracker-sidebar__mark");
         mark.append(providerGlyph(providerId));
-        const primarySummary = sidebarUsagePrimarySelectionSummary(primary, showRemaining);
-        const reading = element(
-          "span",
-          "usage-tracker-sidebar__reading",
-          isLoading && lastKnownSnapshot === null ? "…" : primarySummary,
-        );
-        button.append(mark, progressRail(primary.window, showRemaining), reading);
+        const readings = sidebarUsageCompactReadings(provider);
+        if (readings.length > 0 && !(isLoading && lastKnownSnapshot === null)) {
+          const accessibleText = `${provider.name} ${showRemaining ? "remaining quota" : "usage"}: ${readings
+            .map(({ label, window }) => `${label} ${formatUsedPercent(window.usedPercent, undefined, showRemaining)}%`)
+            .join(", ")}. ${selectedProviderId === providerId ? "Close" : "Open"} ${provider.name} usage details.`;
+          button.setAttribute("aria-label", accessibleText);
+          button.title = accessibleText;
+          button.dataset.level = usageLevel(
+            Math.max(...readings.map(({ window }) => window.usedPercent)),
+          );
+          const list = element("span", "usage-tracker-sidebar__readings");
+          for (const { short, window } of readings) {
+            const chip = element("span", "usage-tracker-sidebar__chip");
+            chip.dataset.level = usageLevel(window.usedPercent);
+            chip.append(
+              element("span", "usage-tracker-sidebar__chip-label", short),
+              element(
+                "span",
+                "usage-tracker-sidebar__chip-value",
+                formatUsedPercent(window.usedPercent, undefined, showRemaining),
+              ),
+            );
+            list.append(chip);
+          }
+          button.append(mark, list);
+        } else {
+          const primarySummary = sidebarUsagePrimarySelectionSummary(primary, showRemaining);
+          const reading = element(
+            "span",
+            "usage-tracker-sidebar__reading",
+            isLoading && lastKnownSnapshot === null ? "…" : primarySummary,
+          );
+          button.append(mark, progressRail(primary.window, showRemaining), reading);
+        }
         button.addEventListener("click", () => {
           if (isConsumingReset) return;
           isOverviewOpen = false;
