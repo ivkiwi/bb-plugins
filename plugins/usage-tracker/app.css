@@ -44,8 +44,9 @@
   position: static;
   width: var(--usage-sidebar-width);
   min-width: 0;
-  max-width: var(--usage-sidebar-width);
-  flex: 0 1 var(--usage-sidebar-width);
+  /* Grow into the free row space: bb's update badge is also `ml-auto`, and two
+   * auto margins would split that space and strand the strip mid-row. */
+  flex: 1 1 var(--usage-sidebar-width);
   align-self: center;
   margin-left: auto;
   /* inline-size containment zeroes an element's own content-based width, so
@@ -83,6 +84,17 @@
   [data-sidebar="menu"]:has(> .usage-tracker-sidebar)
   > *:not(.usage-tracker-sidebar) {
   flex: none;
+}
+
+/* bb mounts its update badges late, so DOM order against the strip depends on
+ * who mounted first. Pin them to the row's end on desktop. */
+[data-sidebar="footer"]
+  [data-sidebar="menu"]:not([role="dialog"] *):has(> .usage-tracker-sidebar)
+  > :has(
+    [data-testid="sidebar-update-button"],
+    [data-testid="sidebar-machines-attention-badge"]
+  ) {
+  order: 1;
 }
 
 /* Containing block for the details card; bb already sets this, asserted so the
