@@ -2,6 +2,7 @@ import {
   formatUsedPercent,
   displayUsagePercent,
   type ProviderUsage,
+  type PooledAccountUsage,
   type UsageWindow,
 } from "./usage.ts";
 import type { CompactLimitOption } from "./preferences.ts";
@@ -37,6 +38,24 @@ export interface CumulativeInUseUsage {
   percent: number | null;
   count: number;
   names: string[];
+}
+
+export function sidebarAccountIdentity(
+  provider: ProviderUsage,
+  account?: PooledAccountUsage,
+): string | null {
+  const current = provider.accounts?.find(
+    (entry) => entry.id === provider.currentAccountId,
+  );
+  if (provider.id === "codex" || provider.id === "claudeCode") {
+    const index = provider.accounts?.findIndex(
+      (entry) => entry.id === (account ?? current)?.id,
+    ) ?? -1;
+    return index >= 0 ? `Account ${index + 1}` : null;
+  }
+  return account
+    ? account.accountEmail ?? account.label
+    : provider.accountEmail || current?.label || current?.accountEmail || null;
 }
 
 export function inUseOverviewItems(

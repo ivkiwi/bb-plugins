@@ -18,11 +18,13 @@ import {
   type SidebarProviderId,
 } from "./preferences.ts";
 import { providerMark } from "./provider-marks.ts";
+import { sidebarUsageTooltip } from "./usage-tooltip.ts";
 import {
   cumulativeInUseUsage,
   inUseOverviewItems,
   mergeLastKnownWindows,
   selectSidebarUsagePrimary,
+  sidebarAccountIdentity,
   sidebarUsageCompactReadings,
   sidebarUsageDetailRows,
   sidebarUsagePrimaryAccessibleText,
@@ -35,7 +37,7 @@ const CACHE_KEY = "bb:usage-tracker:sidebar:last-known";
 const PREFERENCES_CACHE_KEY = "bb:usage-tracker:sidebar:enabled-providers";
 const COMPACT_LIMIT_CACHE_KEY = "bb:usage-tracker:sidebar:compact-limit";
 const AUTO_REFRESH_MS = 5 * 60_000;
-const PREFERENCES_REFRESH_MS = 5_000;
+const PREFERENCES_REFRESH_MS = 60_000;
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const DETAILS_ID_PREFIX = "usage-tracker-sidebar-details";
 const OVERVIEW_DETAILS_ID = "usage-tracker-sidebar-overview";
@@ -546,16 +548,6 @@ function appendDetailRows(container: HTMLElement, provider: ProviderUsage, showR
   );
 }
 
-function accountIdentity(provider: ProviderUsage): string | null {
-  if (provider.accountEmail !== null && provider.accountEmail.length > 0) {
-    return provider.accountEmail;
-  }
-  const current = provider.accounts?.find(
-    (account) => account.id === provider.currentAccountId,
-  );
-  return current?.label ?? current?.accountEmail ?? null;
-}
-
 function accountSection(
   title: string,
   subtitle: string | null,
@@ -657,12 +649,10 @@ function detailsCard(
             currentEmail !== null &&
             account.accountEmail === currentEmail);
         return accountSection(
-          account.accountEmail ?? account.label,
+          sidebarAccountIdentity(provider, account) ?? "Account",
           isCurrent
             ? "Current"
-            : account.status === "ok"
-              ? account.planLabel
-              : providerStatusLabel(account.status),
+            : providerStatusLabel(account.status),
           { ...provider, ...account, id: provider.id, accounts: undefined },
           isCurrent || onSelectAccount === null
             ? null
@@ -700,6 +690,7 @@ function overviewCard(
   onSelect: (providerId: SidebarProviderId) => void,
   refresh: HTMLButtonElement,
   showRemaining: boolean,
+  addTooltip: (target: HTMLElement, providers: ProviderUsage[]) => void,
 ): HTMLDivElement {
   const card = element(
     "div",
@@ -763,7 +754,7 @@ function overviewCard(
         item.provider.name,
       ),
     );
-    const identity = accountIdentity(item.provider);
+    const identity = sidebarAccountIdentity(item.provider);
     if (identity !== null) {
       copy.append(
         element("span", "usage-tracker-sidebar__overview-account", identity),
@@ -776,6 +767,7 @@ function overviewCard(
     );
     row.append(providerMark, copy, progressRail(item.selection.window, showRemaining), reading);
     row.addEventListener("click", () => onSelect(providerId));
+    addTooltip(row, [item.provider]);
     list.append(row);
   }
 
@@ -818,6 +810,22 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
   let ensureFrame: number | null = null;
   let requestedFocus: SidebarFocusTarget = null;
   let disposed = false;
+  let tooltip: HTMLDivElement | null = null;
+  let tooltipTarget: HTMLElement | null = null;
+  let tooltipCloseTimer: number | undefined;
+
+  const hideTooltip = (): void => {
+    window.clearTimeout(tooltipCloseTimer);
+    tooltipTarget?.removeAttribute("aria-describedby");
+    tooltip?.remove();
+    tooltip = null;
+    tooltipTarget = null;
+  };
+
+  const scheduleHideTooltip = (): void => {
+    window.clearTimeout(tooltipCloseTimer);
+    tooltipCloseTimer = window.setTimeout(hideTooltip, 150);
+  };
 
   const providerFor = (providerId: SidebarProviderId): ProviderUsage =>
     lastKnownSnapshot?.providers.find(
@@ -839,6 +847,37 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
         ),
       };
     });
+
+  const addTooltip = (target: HTMLElement, providers: ProviderUsage[]): void => {
+    const show = (): void => {
+      hideTooltip();
+      if (selectedProviderId !== null) return;
+      tooltipTarget = target;
+      tooltip = element("div", "usage-tracker-sidebar__tooltip");
+      tooltip.id = "usage-tracker-sidebar-tooltip";
+      tooltip.setAttribute("role", "tooltip");
+      tooltip.textContent = providers.map((provider) => sidebarUsageTooltip(
+        provider,
+        currentSnapshot?.providers.find((candidate) => candidate.id === provider.id),
+        currentSnapshot?.providers.some((p) => p.id === provider.id) ? currentSnapshot.fetchedAt : null,
+      )).join("\n\n────────\n\n");
+      if (lastError !== null) tooltip.textContent += `\n\nRefresh failed: ${lastError}`;
+      document.body.append(tooltip);
+      target.setAttribute("aria-describedby", tooltip.id);
+      const anchor = target.getBoundingClientRect();
+      tooltip.style.maxHeight = `${Math.max(80, anchor.top - 16)}px`;
+      const bounds = tooltip.getBoundingClientRect();
+      tooltip.style.left = `${Math.max(8, Math.min(anchor.left, window.innerWidth - bounds.width - 8))}px`;
+      tooltip.style.top = `${Math.max(8, anchor.top - bounds.height - 8)}px`;
+      tooltip.addEventListener("pointerenter", () => window.clearTimeout(tooltipCloseTimer));
+      tooltip.addEventListener("pointerleave", scheduleHideTooltip);
+    };
+    target.addEventListener("pointerenter", show);
+    target.addEventListener("pointerleave", scheduleHideTooltip);
+    target.addEventListener("focus", show);
+    target.addEventListener("blur", hideTooltip);
+    target.addEventListener("click", hideTooltip);
+  };
 
   const refreshButton = (): HTMLButtonElement => {
     const refresh = element("button", "usage-tracker-sidebar__refresh");
@@ -1046,6 +1085,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
 
   const render = (): void => {
     if (root === null) return;
+    hideTooltip();
     const focusTarget = requestedFocus ?? activeSidebarFocusTarget(root);
     requestedFocus = null;
     const previousDialog = root.querySelector<HTMLElement>(
@@ -1112,9 +1152,11 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
             resetMessage = null;
             requestedFocus = { kind: "close" };
             render();
+            void load(true, true);
           },
           refreshButton(),
           showRemaining,
+          addTooltip,
         ),
       );
     }
@@ -1149,7 +1191,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
       summary.setAttribute("aria-controls", OVERVIEW_DETAILS_ID);
       summary.setAttribute("aria-expanded", String(overviewIsVisible));
       summary.setAttribute("aria-label", accessibleText);
-      summary.title = accessibleText;
+      addTooltip(summary, items.map((item) => item.provider));
 
       const mark = element("span", "usage-tracker-sidebar__summary-mark");
       const active = inUseOverviewItems(items).filter(
@@ -1214,7 +1256,6 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
           String(selectedProviderId === providerId),
         );
         button.setAttribute("aria-label", primaryAccessibleText);
-        button.title = primaryAccessibleText;
 
         const mark = element("span", "usage-tracker-sidebar__mark");
         mark.append(providerGlyph(providerId));
@@ -1224,7 +1265,6 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
             .map(({ label, window }) => `${label} ${formatUsedPercent(window.usedPercent, undefined, showRemaining)}%`)
             .join(", ")}. ${selectedProviderId === providerId ? "Close" : "Open"} ${provider.name} usage details.`;
           button.setAttribute("aria-label", accessibleText);
-          button.title = accessibleText;
           button.dataset.level = usageLevel(
             Math.max(...readings.map(({ window }) => window.usedPercent)),
           );
@@ -1252,6 +1292,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
           );
           button.append(mark, progressRail(primary.window, showRemaining), reading);
         }
+        addTooltip(button, [provider]);
         button.addEventListener("click", () => {
           if (isConsumingReset) return;
           isOverviewOpen = false;
@@ -1263,6 +1304,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
             ? { kind: "provider", providerId }
             : { kind: "close" };
           render();
+          if (!isClosing) void load(true, true);
         });
         strip.append(button);
       }
@@ -1282,6 +1324,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
     if (disposed) return;
     const footerMenu = visibleSidebarFooterMenu();
     if (footerMenu === null) {
+      hideTooltip();
       root?.remove();
       root = null;
       return;
@@ -1303,10 +1346,10 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
     });
   };
 
-  const load = async (): Promise<void> => {
-    if (disposed) return;
+  const load = async (automatic = false, opening = false): Promise<void> => {
+    if (disposed || document.hidden || !enabledProviderIds.length) return;
     if (isLoading) {
-      refreshQueued = true;
+      if (!automatic || opening) refreshQueued = true;
       return;
     }
     isLoading = true;
@@ -1322,7 +1365,11 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ threadId: null }),
+          body: JSON.stringify({
+            threadId: null,
+            automatic,
+            detail: selectedProviderId ?? undefined,
+          }),
           credentials: "same-origin",
           signal: requestController.signal,
         },
@@ -1332,7 +1379,15 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
         throw new Error(payload.error?.message ?? "Usage is unavailable.");
       }
       currentSnapshot = payload.result;
-      lastKnownSnapshot = mergeSnapshot(currentSnapshot, lastKnownSnapshot);
+      const merged = mergeSnapshot(currentSnapshot, lastKnownSnapshot);
+      if (automatic && lastKnownSnapshot) {
+        for (const previous of lastKnownSnapshot.providers) {
+          if (!merged.providers.some((p) => p.id === previous.id)) {
+            merged.providers.push({ ...previous, inUse: false });
+          }
+        }
+      }
+      lastKnownSnapshot = merged;
       cacheSnapshot(lastKnownSnapshot);
       lastLoadedAt = Date.now();
     } catch (error) {
@@ -1350,8 +1405,8 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
     }
   };
 
-  const syncPreferences = async (): Promise<void> => {
-    if (isLoadingPreferences || disposed) return;
+  const syncPreferences = async (initial = false): Promise<void> => {
+    if (isLoadingPreferences || disposed || document.hidden) return;
     isLoadingPreferences = true;
     preferencesRequestController = new AbortController();
     const abortRequest = () => preferencesRequestController?.abort();
@@ -1409,7 +1464,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
       cacheProviderIds(enabledProviderIds);
       cacheCompactLimit(compactLimit);
       render();
-      if (newlyEnabled) void load();
+      if (newlyEnabled && !initial) void load();
     } catch {
       // Keep the last-known preference while the local server reconnects.
     } finally {
@@ -1422,18 +1477,20 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
   const observer = new MutationObserver(scheduleEnsureMounted);
   observer.observe(document.documentElement, { childList: true, subtree: true });
   ensureMounted();
-  void load();
-  void syncPreferences();
+  void syncPreferences(true).then(() => load());
 
-  const refreshInterval = window.setInterval(() => void load(), AUTO_REFRESH_MS);
+  const refreshInterval = window.setInterval(() => void load(true), AUTO_REFRESH_MS);
   const preferencesRefreshInterval = window.setInterval(
     () => void syncPreferences(),
     PREFERENCES_REFRESH_MS,
   );
   const refreshIfStale = (): void => {
-    void syncPreferences();
-    if (Date.now() - lastLoadedAt > 60_000) void load();
+    if (document.hidden) return;
+    void syncPreferences().then(() => {
+      if (Date.now() - lastLoadedAt > 60_000) void load(lastLoadedAt > 0);
+    });
   };
+  window.addEventListener("resize", hideTooltip, { signal });
   window.addEventListener("focus", refreshIfStale, { signal });
   document.addEventListener(
     "visibilitychange",
@@ -1463,6 +1520,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
   window.addEventListener(
     "keydown",
     (event) => {
+      if (event.key === "Escape" && tooltip !== null) hideTooltip();
       const active = document.activeElement;
       const belongsToUsageTracker =
         root !== null &&
@@ -1494,6 +1552,7 @@ export function mountSidebarUsageStrip(signal: AbortSignal): () => void {
   return () => {
     if (disposed) return;
     disposed = true;
+    hideTooltip();
     observer.disconnect();
     if (ensureFrame !== null) cancelAnimationFrame(ensureFrame);
     window.clearInterval(refreshInterval);

@@ -64,12 +64,21 @@ plugin page.
   dollar amounts exposed by Claude Code usage data.
 - Works with BB's Account Pooler: when pooled accounts serve Claude Code or
   Codex, the strip shows the currently selected account and the expanded
-  details list every pooled account's own limits.
+  details list every pooled account's own limits. Claude Code and Codex
+  emails and plan names are hidden in the UI; pooled accounts use numbered labels.
 - Shows the available Codex usage resets in the expanded details.
 - Includes reset timing and provider session status in the expanded view.
-- Refreshes automatically every five minutes and whenever a stale BB window
-  becomes active again.
-- Provides one manual refresh button for all providers.
+- Hover over a provider, overview row, or summary for all reported limits,
+  remaining and used percentages, exact local reset dates with timezone and
+  time left, provider status, credits, reset availability, and snapshot update
+  time. Retained windows are marked as last known; countdowns update on hover.
+- Checks visible settings once a minute. Hidden tabs skip periodic reads.
+- On startup and manual refresh, checks all enabled providers. Five-minute
+  refreshes and stale-window focus check active providers and the open detail
+  card. If BB cannot determine activity, all enabled providers refresh.
+  Idle readings stay marked as last known until refreshed.
+- Reads Codex reset availability when the Codex detail card is open. The
+  separate confirmation step for actually consuming a reset remains required.
 - Preserves last-known limit windows through temporary errors, expired
   sessions, and rate limits.
 - Cleans up its UI on plugin reload, disable, or removal and works alongside a
@@ -149,18 +158,18 @@ The collapsed strip is designed for quick scanning:
   provider-defined window, their reset times, and any reported USD credits.
   Codex Pro accounts that do not report a five-hour limit omit that row.
 - With the Account Pooler enabled, a pooled provider's details show the current
-  account and one section per account with its plan, status, and limits.
+  account and one section per account with its status and limits.
 - For local Codex sessions, select **Use a reset…** to open a confirmation. Nothing is
   consumed until **Yes, use reset** is selected; canceling the confirmation
   does not contact the reset-consumption endpoint. Resets are unavailable for
   pooled accounts because the reset API cannot target a specific pool account.
 - Select the same provider again, use the close button, press <kbd>Esc</kbd>,
   or click outside the details to collapse it.
-- Select the refresh icon to fetch every provider immediately.
+- Select the refresh icon to fetch every enabled provider immediately.
 
-Usage Tracker otherwise refreshes in the background every five minutes. It
-also refreshes when the window regains focus or becomes visible after the last
-successful fetch has become stale.
+While visible, Usage Tracker refreshes active providers and the open details
+every five minutes. A stale window also refreshes on focus or when it becomes
+visible again. Opening a provider checks its current limits.
 
 ## Update or remove
 

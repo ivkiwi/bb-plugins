@@ -5,6 +5,7 @@ import {
   readCodexResetCredits,
 } from "./lib/codex-reset-credits.ts";
 import { readClaudeUsageFromKeychain } from "./lib/claude-keychain-usage.ts";
+import { ACCOUNT_POOL_PLUGIN_ID } from "./lib/pooled-usage.ts";
 import { loadUsageSnapshot } from "./lib/load-usage.ts";
 import { getCachedAntigravityUsage } from "./lib/antigravity-probe.ts";
 import { createResetActionGate, type ResetPrepareResult } from "./lib/reset-action-gate.ts";
@@ -114,7 +115,11 @@ export const usageRpcContract = defineRpcContract({
       .strict(),
   },
   getUsage: {
-    input: z.object({ threadId: z.string().trim().min(1).nullable() }).strict(),
+    input: z.object({
+      threadId: z.string().trim().min(1).nullable(),
+      automatic: z.boolean().optional(),
+      detail: z.enum(SIDEBAR_PROVIDER_IDS).optional(),
+    }).strict(),
     output: z
       .object({
         fetchedAt: z.string(),
@@ -224,20 +229,26 @@ export default function plugin(bb: BbPluginApi) {
         showRemaining: preferences.showRemaining,
       };
     },
-    async getUsage({ threadId }) {
+    async getUsage({ threadId, automatic, detail }) {
       const preferences = await settings.get();
       const claudeKeychainService = preferences.claudeKeychainService.trim();
-      const routedAccounts = loadPoolAccountRecords();
+      const enabled = enabledSidebarProviderIds(preferences);
+      const poolEnabled = enabled.some((id) => id === "codex" || id === "claudeCode") &&
+        (await bb.sdk.plugins.list()).plugins.some((p) =>
+          p.id === ACCOUNT_POOL_PLUGIN_ID && p.enabled && p.status === "running",
+        );
+      const routedAccounts = poolEnabled ? loadPoolAccountRecords() : Promise.resolve([]);
       const snapshot = await loadUsageSnapshot(
         bb.sdk,
         threadId,
         new Date(),
         claudeKeychainService === ""
           ? Promise.resolve({})
-          : readClaudeUsageFromKeychain(claudeKeychainService).then((usage) => ({
+          : () => readClaudeUsageFromKeychain(claudeKeychainService).then((usage) => ({
               "claude-code": usage,
             })),
         routedAccounts,
+        { enabled, automatic, detail, poolEnabled },
       );
       const providers = preferences.enableAntigravity
         ? [
@@ -252,13 +263,14 @@ export default function plugin(bb: BbPluginApi) {
             provider.status === "ok" &&
             (provider.accounts?.length ?? 0) === 0,
         ) && !poolOwnsProvider(await routedAccounts, "codex");
-      if (codexIsAvailable) {
+      if (detail === "codex" && codexIsAvailable) {
+        lastKnownCodexResetCount = null;
         try {
           lastKnownCodexResetCount = await readCodexResetCredits();
         } catch {
           bb.log.warn("Codex usage reset availability could not be loaded.");
         }
-      } else {
+      } else if (!enabled.includes("codex") || (providers.some((p) => p.id === "codex") && !codexIsAvailable)) {
         lastKnownCodexResetCount = null;
       }
       resetGate.setAvailableCount(lastKnownCodexResetCount);

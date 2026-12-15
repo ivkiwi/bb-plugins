@@ -1126,3 +1126,79 @@ test("propagates thread and request-level usage failures", async () => {
   });
   await assert.rejects(() => loadUsageSnapshot(usageFailure, "thr_1"), /usage unavailable/);
 });
+
+test("automatic refresh polls only active, visible providers and open details", async () => {
+  const calls: string[] = [];
+  const sdk = makeSdk({
+    threads: {
+      get: async () => ({ environmentId: null }),
+      count: async ({ status }) => status === "active"
+        ? { total: 2, groups: [{ key: "codex", count: 1 }, { key: "acp-grok", count: 1 }] }
+        : { total: 0, groups: [] },
+    },
+    system: {
+      async usageLimits(args) {
+        calls.push(args?.providerId ?? "all");
+        return healthyResponse();
+      },
+    },
+  });
+  const load = (automatic: boolean, detail?: "claudeCode") =>
+    loadUsageSnapshot(sdk, null, new Date(), Promise.resolve({}), Promise.resolve([]), {
+      enabled: ["claudeCode", "codex"], automatic, detail, poolEnabled: false,
+    });
+  const idle = await load(true);
+  assert.deepEqual(calls.splice(0), ["codex"]);
+  assert.deepEqual(idle.providers.map((p) => p.id), ["codex"]);
+  await load(true, "claudeCode");
+  assert.deepEqual(calls.splice(0).sort(), ["claude-code", "codex"]);
+  await load(false);
+  assert.deepEqual(calls.sort(), ["claude-code", "codex"]);
+});
+
+test("disabled pool, hidden providers and overridden usage skip redundant probes", async () => {
+  const calls: string[] = [];
+  const sdk = makeSdk({
+    system: { async usageLimits(args) { calls.push(args?.providerId ?? "all"); return {}; } },
+    plugins: { async callRpc() { calls.push("pool"); throw new Error("disabled"); } },
+  });
+  await loadUsageSnapshot(sdk, null, new Date(), Promise.resolve({
+    "claude-code": { status: "expired" },
+  }), Promise.resolve([]), { enabled: ["claudeCode"], poolEnabled: false });
+  assert.deepEqual(calls, []);
+});
+
+test("unknown activity refreshes enabled providers and isolates provider failures", async () => {
+  const calls: string[] = [];
+  const sdk = makeSdk({
+    system: {
+      async usageLimits(args) {
+        calls.push(args?.providerId ?? "all");
+        if (args?.providerId === "claude-code") throw new Error("offline");
+        return healthyResponse();
+      },
+    },
+  });
+  const result = await loadUsageSnapshot(sdk, "thr_1", new Date(), Promise.resolve({}), Promise.resolve([]), {
+    enabled: ["claudeCode", "codex"], automatic: true, poolEnabled: false,
+  });
+  assert.deepEqual(calls.sort(), ["claude-code", "codex"]);
+  assert.equal(result.providers.find((p) => p.id === "codex")?.status, "ok");
+  assert.equal(result.providers.find((p) => p.id === "claudeCode")?.status, "error");
+});
+
+test("idle refresh does not access Claude credentials", async () => {
+  let reads = 0;
+  const sdk = makeSdk({
+    threads: {
+      get: async () => ({ environmentId: null }),
+      count: async () => ({ total: 0, groups: [] }),
+    },
+  });
+  const result = await loadUsageSnapshot(sdk, null, new Date(), async () => {
+    reads++;
+    return {};
+  }, Promise.resolve([]), { enabled: ["claudeCode"], automatic: true, poolEnabled: false });
+  assert.equal(reads, 0);
+  assert.deepEqual(result.providers, []);
+});

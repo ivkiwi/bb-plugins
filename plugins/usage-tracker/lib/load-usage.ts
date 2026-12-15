@@ -1,5 +1,4 @@
 import {
-  loadPoolAccountRecords,
   preferredPoolAccountIds,
   type PoolAccountRecord,
 } from "./pool-routing.ts";
@@ -12,16 +11,17 @@ import {
   normalizeUsage,
   providerIdForWireId,
   type ProviderId,
-  type RawProviderId,
+  usageWireId,
   type RawUsageResponse,
   type UsageSnapshot,
 } from "./usage.ts";
 
-const SUPPLEMENTAL_PROVIDER_IDS = [
-  "acp-grok",
-  "acp-cursor",
-  "acp-opencode",
-] as const satisfies readonly RawProviderId[];
+interface RefreshScope {
+  enabled: readonly ProviderId[];
+  automatic?: boolean;
+  detail?: ProviderId;
+  poolEnabled: boolean;
+}
 
 export interface UsageSdk {
   threads: {
@@ -83,20 +83,29 @@ export async function loadUsageSnapshot(
   sdk: UsageSdk,
   threadId: string | null,
   fetchedAt = new Date(),
-  overrides: Promise<RawUsageResponse> = Promise.resolve({}),
-  poolAccounts: Promise<PoolAccountRecord[]> = loadPoolAccountRecords(),
+  overrides: Promise<RawUsageResponse> | (() => Promise<RawUsageResponse>) = Promise.resolve({}),
+  poolAccounts: Promise<PoolAccountRecord[]> = Promise.resolve([]),
+  scope?: RefreshScope,
 ): Promise<UsageSnapshot> {
   const hostId =
     threadId === null ? null : await resolveThreadHostId(sdk, threadId);
+  const routedAccounts = await poolAccounts;
+  const activity = await loadInUseProviderIds(sdk, routedAccounts);
+  const selected = scope?.enabled.filter((id) =>
+    !scope.automatic || !activity.complete || activity.ids.has(id) || id === scope.detail,
+  );
+  const overrideData = typeof overrides === "function"
+    ? selected?.includes("claudeCode") ? overrides() : Promise.resolve({})
+    : overrides;
   const plugins = sdk.plugins;
-  const [response, hostName, pooled, routedAccounts, overridden] =
-    await Promise.all([
-      loadRawUsage(sdk, hostId),
-      resolveHostName(sdk, hostId),
-      plugins === undefined ? null : loadPooledAccounts({ plugins }, hostId),
-      poolAccounts,
-      overrides,
-    ]);
+  const [response, hostName, pooled, overridden] = await Promise.all([
+    loadRawUsage(sdk, hostId, selected, overrideData),
+    resolveHostName(sdk, hostId),
+    plugins && scope?.poolEnabled !== false
+      ? loadPooledAccounts({ plugins }, hostId, selected)
+      : null,
+    overrideData,
+  ]);
 
   const snapshot = applyPooledAccounts(
     normalizeUsage(
@@ -107,7 +116,7 @@ export async function loadUsageSnapshot(
     pooled,
     preferredPoolAccountIds(routedAccounts),
   );
-  const activity = await loadInUseProviderIds(sdk, routedAccounts);
+  if (selected) snapshot.providers = snapshot.providers.filter((p) => selected.includes(p.id));
   return markProvidersInUse(snapshot, activity.ids, activity.complete);
 }
 
@@ -170,25 +179,23 @@ async function loadInUseProviderIds(
 async function loadRawUsage(
   sdk: UsageSdk,
   hostId: string | null,
+  selected: ProviderId[] | undefined,
+  overrides: Promise<RawUsageResponse>,
 ): Promise<RawUsageResponse> {
-  const bulk =
-    hostId === null
-      ? await sdk.system.usageLimits()
-      : await sdk.system.usageLimits({ hostId });
-  const missing = SUPPLEMENTAL_PROVIDER_IDS.filter(
-    (providerId) => bulk[providerId] === undefined,
-  );
-  if (missing.length === 0) return bulk;
-  const extras = await Promise.all(
-    missing.map(async (providerId) => {
-      try {
-        return hostId === null
-          ? await sdk.system.usageLimits({ providerId })
-          : await sdk.system.usageLimits({ hostId, providerId });
-      } catch {
-        return {} as RawUsageResponse;
-      }
-    }),
-  );
-  return Object.assign({}, bulk, ...extras);
+  const host = hostId === null ? {} : { hostId };
+  if (!selected) return sdk.system.usageLimits(hostId === null ? undefined : host);
+
+  const overridden = await overrides;
+  const result: RawUsageResponse = {};
+  await Promise.all(selected.map(async (id) => {
+    const providerId = usageWireId(id);
+    if (!providerId || overridden[providerId]) return;
+    try {
+      const response = await sdk.system.usageLimits({ ...host, providerId });
+      result[providerId] = response[providerId] ?? response[id];
+    } catch {
+      result[providerId] = { status: "error", message: "Usage is unavailable." };
+    }
+  }));
+  return result;
 }

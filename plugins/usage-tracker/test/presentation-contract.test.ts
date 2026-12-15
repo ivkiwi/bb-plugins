@@ -9,6 +9,16 @@ const source = readFileSync(
 const styles = readFileSync(new URL("../app.css", import.meta.url), "utf8");
 const server = readFileSync(new URL("../server.ts", import.meta.url), "utf8");
 
+test("renders hover details inside the page instead of relying on native titles", () => {
+  assert.match(source, /tooltip\.setAttribute\("role", "tooltip"\)/u);
+  assert.match(source, /document\.body\.append\(tooltip\)/u);
+  assert.match(source, /target\.addEventListener\("pointerenter", show\)/u);
+  assert.match(source, /target\.addEventListener\("focus", show\)/u);
+  assert.match(source, /target\.addEventListener\("click", hideTooltip\)/u);
+  assert.doesNotMatch(source, /target\.title = providers/u);
+  assert.match(styles, /\.usage-tracker-sidebar__tooltip\s*\{\s*position: fixed/u);
+});
+
 test("keeps Grok and OpenCode independently configurable", () => {
   assert.match(server, /enableGrok:\s*\{/u);
   assert.match(server, /label: "Enable Grok"/u);

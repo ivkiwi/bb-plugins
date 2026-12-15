@@ -176,6 +176,10 @@ const PROVIDERS: readonly ProviderDefinition[] = [
   },
 ];
 
+export function usageWireId(id: ProviderId): RawProviderId | undefined {
+  return PROVIDERS.find((provider) => provider.id === id)?.wireIds[0];
+}
+
 export function providerIdForWireId(wireId: string): ProviderId | null {
   return (
     PROVIDERS.find((provider) =>

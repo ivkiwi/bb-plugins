@@ -189,6 +189,7 @@ export function pooledAccountFromResource(
 export async function loadPooledAccounts(
   sdk: PoolRpcSdk,
   hostId: string | null,
+  selected?: readonly ProviderId[],
 ): Promise<PooledAccountsByProvider | null> {
   let list: PoolResourceList;
   try {
@@ -205,12 +206,12 @@ export async function loadPooledAccounts(
     return null;
   }
 
-  const resources = list.resources.filter(
-    (resource) =>
-      providerIdForWireId(resource.providerId) !== null &&
+  const resources = list.resources.filter((resource) => {
+    const id = providerIdForWireId(resource.providerId);
+    return id !== null && (!selected || selected.includes(id)) &&
       (resource.scope.kind === "shared" ||
-        resource.scope.hostId === hostId),
-  );
+        resource.scope.hostId === hostId);
+  });
   const results = await Promise.all(
     resources.map((resource) =>
       withTimeout(
