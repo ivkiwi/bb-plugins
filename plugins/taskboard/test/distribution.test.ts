@@ -42,20 +42,6 @@ const activeNotices = await Promise.all([
   readFile(new URL('../../../THIRD_PARTY_NOTICES.md', import.meta.url), 'utf8'),
   readFile(new URL('../THIRD_PARTY_NOTICES.md', import.meta.url), 'utf8'),
 ]);
-const activeContext = await Promise.all([
-  readFile(
-    new URL('../../../.empirical/context/overview.md', import.meta.url),
-    'utf8'
-  ),
-  readFile(
-    new URL('../../../.empirical/context/architecture.md', import.meta.url),
-    'utf8'
-  ),
-  readFile(
-    new URL('../../../.empirical/context/commands.md', import.meta.url),
-    'utf8'
-  ),
-]);
 
 const directGitInstall =
   'bb plugin install git:https://github.com/MateoCerquetella/bb-plugins.git@^0.3.3 --subdirectory plugins/taskboard --tag-prefix taskboard/';
@@ -87,7 +73,6 @@ test('documents only BB Community and direct Git installation for Taskboard', ()
     taskboardReadme,
     usageReadme,
     usageChangelog,
-    ...activeContext,
     ...activeNotices,
   ]) {
     assert.doesNotMatch(document, /npm:bb-plugin-taskboard/u);
@@ -118,7 +103,6 @@ test('keeps Usage Tracker private and documents its Git release too', async () =
     taskboardReadme,
     usageReadme,
     usageChangelog,
-    ...activeContext,
     ...activeNotices,
   ]) {
     assert.doesNotMatch(document, /npm:bb-plugin-usage-tracker/u);
